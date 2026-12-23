@@ -1113,6 +1113,14 @@ propose, not silently degrade.
   role's description appeared; **context window shrank** (would break long sessions);
   **price changed** (would break the cost model).
 
+**Price source (implementation note):** pi's own registry cannot fire the price alarm — the
+Ollama provider hardcodes `cost: {input: 0, …}` (`@ollama/pi/src/catalog.ts`) and classifier
+costs come from our own `models.json` (a circular comparison). The alarm therefore diffs the
+`roles.json` snapshot against the **published** `https://ollama.com/pricing` table (fetched on
+demand, cached 24h at `~/.pi/agent/pi-toolkit/prices.json`, parsed by
+`extensions/feedback/pricing.ts`). An unavailable price source degrades to "price check
+skipped", never to a false alarm; a changed price is reported for review, never written.
+
 **Response:** write a drift report and surface it with `/suite status`. Never auto-swap.
 
 **Promotion:** the only path from "new model" to "role binding" is

@@ -9,3 +9,4 @@ import "./redact.test.ts";
 import "./verdict.test.ts";
 import "./roles.test.ts";
 import "./feedback.test.ts";
+import "./pricing.test.ts";

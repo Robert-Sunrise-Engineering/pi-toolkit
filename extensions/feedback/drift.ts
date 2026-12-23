@@ -5,6 +5,14 @@
  * Flags: role model missing, price changed, context window changed, and new
  * unassigned models. Pure module: pi's registry output is passed in as plain
  * entries, so tests and the suite harness can drive it.
+ *
+ * Price sources, in order (see feedback/pricing.ts for WHY the registry alone
+ * cannot fire this alarm):
+ *   1. `livePrices` - the published ollama.com table, when the caller could
+ *      fetch/cache it. This is the independent source that makes the alarm
+ *      possible.
+ *   2. pi's registry price, when the provider actually reports one (> 0).
+ *   3. Neither -> the comparison is SKIPPED (priceCheckSkipped), never guessed.
  */
 
 import type { RolesFile } from "../router/roles.ts";
@@ -36,6 +44,8 @@ export interface DriftReport {
    * NOT "free now", so treating it as a change would cry wolf on every row.
    */
   priceCheckSkipped?: number;
+  /** Where the live prices came from, e.g. "https://ollama.com/pricing (cached ...)". */
+  priceSource?: string;
 }
 
 function splitRef(ref: string): { provider: string; id: string } {
@@ -49,8 +59,20 @@ function findLive(live: LiveEntry[], provider: string, id: string): LiveEntry | 
 
 const MONEY = (n: number | undefined) => (typeof n === "number" ? `$${n.toFixed(3)}` : "?");
 
+/** "ollama/x:cloud" / "cloud/x" / "x" all compare as "x" (two Ollama id schemes). */
+function normalizeModelKey(id: string): string {
+  return id.replace(/^[^/]+\//, "").replace(/^cloud\//, "").replace(/:cloud$/, "");
+}
+
+export interface DriftOptions {
+  /** Published per-1M prices keyed by model name (ollama.com/pricing). */
+  livePrices?: Record<string, { input: number; output?: number }>;
+  /** Provenance string for PRICE CHANGED details. */
+  priceSource?: string;
+}
+
 /** Compare roles.json bindings + snapshot against the live catalog. */
-export function computeDrift(roles: RolesFile, live: LiveEntry[]): DriftReport {
+export function computeDrift(roles: RolesFile, live: LiveEntry[], opts: DriftOptions = {}): DriftReport {
   const rows: DriftRow[] = [];
   const snapshot = roles.catalog ?? {};
   const assignedIds = new Set<string>();
@@ -68,25 +90,51 @@ export function computeDrift(roles: RolesFile, live: LiveEntry[]): DriftReport {
       const { provider, id } = splitRef(ref);
       assignedIds.add(id);
       const found = findLive(live, provider, id);
+      const snapKey = Object.keys(snapshot).find((k) => splitRef(k).id === id) ?? ref;
+      const snap = snapshot[snapKey];
+      const published = opts.livePrices?.[normalizeModelKey(id)] ?? opts.livePrices?.[id];
+
+      // 1. Published-price comparison FIRST: it needs only the snapshot and
+      //    ollama.com, so it also covers models pi's registry never lists.
+      //    (The registry alone reports 0 for every Ollama model - see
+      //    feedback/pricing.ts - so it can never fire this alarm itself.)
+      if (snap && typeof snap.input === "number" && snap.input > 0 && published) {
+        const outputChanged =
+          typeof snap.output === "number" && typeof published.output === "number" && snap.output !== published.output;
+        if (snap.input !== published.input || outputChanged) {
+          rows.push({
+            role: roleName,
+            model: ref,
+            status: "PRICE CHANGED",
+            detail: `${MONEY(snap.input)} -> ${MONEY(published.input)} per 1M input (${opts.priceSource ?? "published price"}; cost model in the ledger is now wrong)`,
+          });
+          continue;
+        }
+      }
+
       if (!found) {
         rows.push({ role: roleName, model: ref, status: "MISSING", detail: "not in the live catalog (deprecated id?)" });
         continue;
       }
-      const snapKey = Object.keys(snapshot).find((k) => splitRef(k).id === id) ?? ref;
-      const snap = snapshot[snapKey];
-      // found.input === 0 means the provider does not report a per-token
-      // price (Ollama) - the snapshot stays authoritative, so skip instead
-      // of flagging every model as PRICE CHANGED.
-      const priceKnown = typeof found.input === "number" && found.input > 0;
-      if (snap && typeof snap.input === "number" && snap.input > 0 && !priceKnown) priceCheckSkipped++;
-      if (snap && typeof snap.input === "number" && priceKnown && snap.input !== found.input) {
-        rows.push({
-          role: roleName,
-          model: ref,
-          status: "PRICE CHANGED",
-          detail: `${MONEY(snap.input)} -> ${MONEY(found.input)} per 1M input (cost model in the ledger is now wrong)`,
-        });
-        continue;
+
+      // 2. Registry fallback price, only when no published price was available
+      //    and the provider actually reports one (0 = "unknown", not "free").
+      const registryPriced = typeof found.input === "number" && found.input > 0;
+      if (!published && snap && typeof snap.input === "number" && snap.input > 0) {
+        if (registryPriced) {
+          const outputChanged = typeof snap.output === "number" && typeof found.output === "number" && snap.output !== found.output;
+          if (snap.input !== found.input || outputChanged) {
+            rows.push({
+              role: roleName,
+              model: ref,
+              status: "PRICE CHANGED",
+              detail: `${MONEY(snap.input)} -> ${MONEY(found.input)} per 1M input (model registry; cost model in the ledger is now wrong)`,
+            });
+            continue;
+          }
+        } else {
+          priceCheckSkipped++;
+        }
       }
       if (snap && typeof snap.contextWindow === "number" && typeof found.contextWindow === "number" && snap.contextWindow !== found.contextWindow) {
         rows.push({
@@ -112,6 +160,7 @@ export function computeDrift(roles: RolesFile, live: LiveEntry[]): DriftReport {
     newUnassigned,
     changed: rows.some((r) => r.status !== "ok"),
     ...(priceCheckSkipped > 0 ? { priceCheckSkipped } : {}),
+    ...(opts.priceSource ? { priceSource: opts.priceSource } : {}),
   };
 }
 
@@ -125,8 +174,11 @@ export function formatDrift(report: DriftReport): string {
     "",
     report.changed ? "DRIFT DETECTED - review with a suite run before changing roles.json (never auto-swapped)." : "no drift detected.",
     ...(report.priceCheckSkipped
-      ? [`price check skipped for ${report.priceCheckSkipped} model(s): the provider reports cost 0 (not billed per token), so the roles.json catalog snapshot is authoritative for pricing.`]
+      ? [
+          `price check skipped for ${report.priceCheckSkipped} model(s): no live price source (the provider reports cost 0 and the published table was unavailable), so the roles.json snapshot is authoritative.`,
+        ]
       : []),
+    ...(report.priceSource ? [`price source: ${report.priceSource}`] : []),
   ];
   return lines.join("\n");
 }

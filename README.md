@@ -33,7 +33,9 @@ What exists today:
   on/off-peak model bindings, cache-preserving continuation/retry routing.
 - **Feedback** (`extensions/feedback/`) — `/calibration` (selection-bias aware), `/suite status`
   drift report, session auto-tightening with permanent changes proposed as a diff, rule proposals
-  (never written to `policy.json` without approval).
+  (never written to `policy.json` without approval). The **price-changed alarm** compares the
+  `roles.json` snapshot against the published `https://ollama.com/pricing` table (cached 24h),
+  because pi's registry reports cost 0 for every Ollama model and can never see a change.
 - **Suite** (`suite/`) — offline judged set, benchmark tasks through the real pi harness, drift
   check; results in `suite/results/` (version-controlled), with USD cost computed from the
   `roles.json` catalog snapshot × the off-peak multiplier (pi reports $0 for Ollama models).

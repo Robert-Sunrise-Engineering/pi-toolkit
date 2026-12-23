@@ -20,6 +20,7 @@ import { agentDir, repoRoot } from "../policy/rules.ts";
 import { loadRoles } from "../router/roles.ts";
 import { computeCalibration, type CalibrationReport } from "./calibration.ts";
 import { computeDrift, formatDrift, type DriftReport, type LiveEntry } from "./drift.ts";
+import { loadLivePrices } from "./pricing.ts";
 
 function safe<T>(fn: () => T, fallback: T): T {
   try {
@@ -86,10 +87,13 @@ async function liveEntries(ctx: ExtensionContext): Promise<LiveEntry[]> {
   return out;
 }
 
-async function runDrift(ctx: ExtensionContext): Promise<DriftReport> {
+async function runDrift(ctx: ExtensionContext, priceTimeoutMs = 5000): Promise<DriftReport> {
   const roles = loadRoles();
   const live = await liveEntries(ctx);
-  const report = computeDrift(roles, live);
+  // Independent price source (ollama.com, cached 24h) - the registry alone
+  // cannot see a price change (it reports 0 for every Ollama model).
+  const prices = await loadLivePrices({ timeoutMs: priceTimeoutMs });
+  const report = computeDrift(roles, live, { livePrices: prices.prices, priceSource: prices.source });
   safe(() => {
     writeFileSync(driftPath(), JSON.stringify(report, null, 2), "utf8");
   });
@@ -167,7 +171,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (event, ctx) => {
     if (event.reason === "reload" && process.env.PI_TOOLKIT_NO_DRIFT) return;
     try {
-      const report = await runDrift(ctx);
+      const report = await runDrift(ctx, 2500);
       if (report.changed) {
         ctx.ui.notify(
           `model drift detected:\n${report.rows

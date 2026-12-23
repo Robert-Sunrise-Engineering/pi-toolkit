@@ -57,6 +57,7 @@ import {
 } from "../extensions/policy/judge.ts";
 import { minConfidence } from "../extensions/feedback/calibration.ts";
 import { computeDrift, formatDrift, type LiveEntry } from "../extensions/feedback/drift.ts";
+import { loadLivePrices } from "../extensions/feedback/pricing.ts";
 import { loadRoles, isOffPeak, DEFAULT_OFFPEAK } from "../extensions/router/roles.ts";
 import { readLedger } from "../extensions/policy/ledger.ts";
 import { classifyHttp } from "./systemone-client.ts";
@@ -603,12 +604,17 @@ async function runDrift(): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  const report = computeDrift(roles, live);
+  // Independent price source: the published ollama.com table (cached 24h).
+  // pi's registry reports cost 0 for every Ollama model, so without this the
+  // PRICE CHANGED alarm has nothing to compare against (PLAN.md §8.2).
+  const prices = await loadLivePrices();
+  const report = computeDrift(roles, live, { livePrices: prices.prices, priceSource: prices.source });
   console.log(formatDrift(report));
   console.log("");
-  console.log("note: presence heuristic from the local daemon's pulled-model list.");
-  console.log("      cloud models may be available without being pulled; for the");
-  console.log("      authoritative price/context-window check run '/suite status' inside pi.");
+  console.log("note: presence heuristic from the local daemon's pulled-model list;");
+  console.log("      cloud models may be available without being pulled.");
+  console.log("      prices: published ollama.com table, independent of pi's registry.");
+  console.log("      Run '/suite status' inside pi for the same report plus recent results.");
 }
 
 // ---------------------------------------------------------------------------
