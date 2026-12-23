@@ -72,6 +72,7 @@ const VALUE_BASIS =
 import { loadRoles, isOffPeak, DEFAULT_OFFPEAK, catalogPriceFor } from "../extensions/router/roles.ts";
 import { readLedger } from "../extensions/policy/ledger.ts";
 import { classifyHttp } from "./systemone-client.ts";
+import { applyScoring, headSha, inspectRepo, resetPinned, type Scoring } from "./scoring.ts";
 import cases, { DEFAULT_CWD, type JudgedCase } from "./judged/cases.ts";
 
 /** pi's built-ins: everything else is opaque (human-only ask in the gate). */
@@ -380,6 +381,8 @@ interface TaskDef {
   /** Edit-family tasks require a pinned copy at suite/work/<name>. */
   requiresCopy?: boolean;
   rubric?: string;
+  /** Deterministic scoring (suite/scoring.ts); absent => score stays null (manual rubric). */
+  scoring?: Scoring;
 }
 
 function loadTasks(): TaskDef[] {
@@ -424,6 +427,8 @@ function runTasks(): Promise<void> {
   return (async () => {
     for (const t of tasks) {
       let workdir = t.repo;
+      let pinnedDir: string | undefined;
+      let pinSha: string | undefined;
       if (t.requiresCopy) {
         const pinned = join(repoRoot(), "suite", "work", t.id);
         if (!existsSync(pinned)) {
@@ -431,6 +436,15 @@ function runTasks(): Promise<void> {
           continue;
         }
         workdir = pinned;
+        pinnedDir = pinned;
+        // Restore the pin before the run: every run starts from the same bytes,
+        // so scoring compares apples to apples (guard refuses any path outside suite/work).
+        const reset = resetPinned(pinned, join(repoRoot(), "suite", "work"));
+        if (!reset.ok) {
+          console.error(`SKIP ${t.id}: ${reset.note}`);
+          continue;
+        }
+        pinSha = headSha(pinned);
       }
       if (!existsSync(workdir)) {
         console.log(`SKIP ${t.id}: repo ${workdir} not found`);
@@ -475,6 +489,7 @@ function runTasks(): Promise<void> {
         }
       };
       let toolCalls = 0;
+      let lastAnswer = "";
       let costHint: number | undefined; // pi/provider-reported USD (Ollama reports 0)
       let tokensIn = 0;
       let tokensOut = 0;
@@ -487,7 +502,17 @@ function runTasks(): Promise<void> {
           const type = typeof rec.type === "string" ? rec.type : "";
           if (/tool_call|tool_execution_start/.test(type)) toolCalls++;
           // message_end carries usage inside `message`, other events at top level.
-          const msg = rec.message as { role?: string; model?: unknown; usage?: UsageLike } | undefined;
+          const msg = rec.message as { role?: string; model?: unknown; usage?: UsageLike; content?: unknown } | undefined;
+          // Final answer text = scoring evidence: last assistant message_end wins.
+          if (type === "message_end" && msg?.role === "assistant" && Array.isArray(msg.content)) {
+            const text = msg.content
+              .map((p) =>
+                p && typeof p === "object" && (p as { type?: string }).type === "text" ? String((p as { text?: unknown }).text ?? "") : "",
+              )
+              .join("\n")
+              .trim();
+            if (text) lastAnswer = text;
+          }
           const usage = (rec.usage ?? msg?.usage) as UsageLike | undefined;
           if (!usage || typeof usage !== "object") return;
 
@@ -546,6 +571,12 @@ function runTasks(): Promise<void> {
       const after = readLedger().length;
       const routes = readLedger().slice(before).filter((r) => r.kind === "route");
 
+      // Deterministic scoring (§8.3): answer text for recon-style tasks, git
+      // state of the pinned copy for edit-style tasks. Subjective rubrics stay
+      // null on purpose.
+      const repoState = pinnedDir ? inspectRepo(pinnedDir) : undefined;
+      const sc = applyScoring(t.scoring, lastAnswer, repoState);
+
       const result = {
         ts: new Date().toISOString(),
         mode: "tasks",
@@ -565,15 +596,21 @@ function runTasks(): Promise<void> {
         routerRoutes: routes.length,
         rawEventCount: events.length,
         rubric: t.rubric ?? null,
-        score: null, // rubric/manual - fill in when reviewing results (§8.3)
+        score: sc.score,
+        scoreDetail: sc.checks.length ? sc.detail : null,
+        answer: lastAnswer ? lastAnswer.slice(0, 1200) : null,
+        pinSha: pinSha ?? null,
         outputBytes: raw.length,
       };
       const file = join(resultsDir, `task-${t.id}-${model.replace(/[^a-z0-9.-]/gi, "_")}-${stamp()}.json`);
       writeFileSync(file, JSON.stringify(result, null, 2), "utf8");
       writeFileSync(file.replace(/\.json$/, ".events.jsonl"), raw, "utf8");
       console.log(
-        `task ${t.id}: ${durationMs}ms  toolCalls=${toolCalls}  value=${valueUsd !== undefined ? `$${valueUsd.toFixed(4)} (${valueSource}${offPeak ? ", off-peak" : ""})` : "n/a"}  routes=${routes.length}  events=${events.length}  -> ${file}`,
+        `task ${t.id}: ${durationMs}ms  toolCalls=${toolCalls}  score=${sc.score ?? "-"}  value=${valueUsd !== undefined ? `$${valueUsd.toFixed(4)} (${valueSource}${offPeak ? ", off-peak" : ""})` : "n/a"}  routes=${routes.length}  events=${events.length}  -> ${file}`,
       );
+      if (sc.checks.length) {
+        console.log(`  score ${sc.score}: ${sc.detail}`);
+      }
     }
     console.log(`tasks: done (${tasks.length} task(s))`);
   })().then(

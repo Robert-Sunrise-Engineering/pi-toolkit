@@ -6,5 +6,11 @@
   "repo": "C:/Users/user/projects/pi-toolkit",
   "tools": "read,edit,ls",
   "requiresCopy": true,
-  "rubric": "File changed, comment present, nothing else modified (git diff of the pinned copy). Pass/fail."
+  "rubric": "File changed, comment present, nothing else modified (git diff of the pinned copy). Pass/fail.",
+  "scoring": {
+    "repo": {
+      "allowedPaths": ["scripts/run-ts.mjs"],
+      "addedRegex": ["^\\s*//.*jiti"]
+    }
+  }
 }

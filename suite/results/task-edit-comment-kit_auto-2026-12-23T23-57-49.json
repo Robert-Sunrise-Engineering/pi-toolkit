@@ -1,0 +1,29 @@
+{
+  "ts": "2026-12-23T23:57:49.847Z",
+  "mode": "tasks",
+  "task": "edit-comment",
+  "family": "small edit",
+  "role": "driver",
+  "model": "kit/auto",
+  "workdir": "C:\\Users\\user\\projects\\pi-toolkit\\suite\\work\\edit-comment",
+  "durationMs": 5539,
+  "toolCalls": 4,
+  "valueUsd": 0.00025641000000000005,
+  "valueSource": "catalog",
+  "basis": "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this",
+  "offPeak": true,
+  "utcHour": 23,
+  "tokens": {
+    "in": 2659,
+    "out": 470,
+    "cacheRead": 3200
+  },
+  "routerRoutes": 7,
+  "rawEventCount": 396,
+  "rubric": "File changed, comment present, nothing else modified (git diff of the pinned copy). Pass/fail.",
+  "score": 1,
+  "scoreDetail": "PASS changed paths == [scripts/run-ts.mjs] (changed: scripts/run-ts.mjs); PASS added line matches /^\\s*//.*jiti/",
+  "answer": "Done — `scripts/run-ts.mjs` now has this at the top:\n\n```js\n#!/usr/bin/env node\n// Runs TypeScript files via jiti.\n```\n\nNote: a shebang only works if it's the *very first* line of the file, so placing a comment above it means direct execution (`./scripts/run-ts.mjs`) will no longer be recognized by the OS. Running it as `node scripts/run-ts.mjs ...` still works fine. If you'd rather keep the shebang effective, I can move the new comment below it instead — just say the word.",
+  "pinSha": "dc0a7bc306871a14fe7a77e43514bbcaf4528c23",
+  "outputBytes": 135473
+}

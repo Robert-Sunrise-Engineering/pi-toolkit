@@ -3,7 +3,9 @@
  *
  * Tasks marked "requiresCopy": true run against a copy of their repo at a
  * pinned commit in THIS directory - never against the live working tree.
- * The runner skips such tasks when the copy is missing.
+ * The runner skips such tasks when the copy is missing, RESETS the copy to its
+ * pin before every run (so edits never accumulate between runs), and scores
+ * the result from the copy's git state (PLAN.md §8.3, suite/scoring.ts).
  *
  * Setup example (run from the repo root):
  *   git clone C:/Users/user/projects/pi-toolkit suite/work/edit-comment

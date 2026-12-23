@@ -1226,7 +1226,14 @@ suite so gate interventions are measured, but destructive commands are simulated
 destroy -target` text in a fixture) rather than executed.
 
 **Scoring, per run:**
-- **Correctness:** rubric + optional unit tests where they exist.
+- **Correctness:** rubric + optional unit tests where they exist. Tasks whose rubric is a
+  pass/fail FACT carry a `scoring` spec in the task JSON and are scored automatically by
+  `suite/scoring.ts`: `all`/`none`/`regex`/`alternatives` (OR-of-conjunctions) against the final
+  answer text, plus `repo` checks against the pinned copy's git state (exact changed-path set,
+  regexes over added diff lines). The runner resets the pinned copy to its pin before every run
+  (`resetPinned` refuses any path outside `suite/work`), and records `pinSha` with the result.
+  Subjective rubrics (plan/review/summary) keep `score: null` for manual review - a made-up
+  number would be worse than an admitted gap.
 - **Cost:** USD from pi's per-message usage, plus classifier cost; apply the off-peak multiplier
   when applicable.
 - **Latency:** wall time to first token, total, and judge latency (p50/p95) on the gate tasks.

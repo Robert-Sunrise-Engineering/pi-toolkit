@@ -12,3 +12,4 @@ import "./feedback.test.ts";
 import "./pricing.test.ts";
 import "./spend.test.ts";
 import "./quota.test.ts";
+import "./scoring.test.ts";

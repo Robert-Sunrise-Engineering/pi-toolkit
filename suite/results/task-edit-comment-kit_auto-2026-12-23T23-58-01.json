@@ -1,0 +1,29 @@
+{
+  "ts": "2026-12-23T23:58:01.148Z",
+  "mode": "tasks",
+  "task": "edit-comment",
+  "family": "small edit",
+  "role": "driver",
+  "model": "kit/auto",
+  "workdir": "C:\\Users\\user\\projects\\pi-toolkit\\suite\\work\\edit-comment",
+  "durationMs": 5321,
+  "toolCalls": 4,
+  "valueUsd": 0.0000975464,
+  "valueSource": "catalog",
+  "basis": "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this",
+  "offPeak": true,
+  "utcHour": 23,
+  "tokens": {
+    "in": 504,
+    "out": 391,
+    "cacheRead": 5376
+  },
+  "routerRoutes": 4,
+  "rawEventCount": 318,
+  "rubric": "File changed, comment present, nothing else modified (git diff of the pinned copy). Pass/fail.",
+  "score": 1,
+  "scoreDetail": "PASS changed paths == [scripts/run-ts.mjs] (changed: scripts/run-ts.mjs); PASS added line matches /^\\s*//.*jiti/",
+  "answer": "Done — `scripts/run-ts.mjs` now starts with:\n\n```js\n// Runs TypeScript files via jiti.\n#!/usr/bin/env node\n```\n\nOnly that file was modified.\n\nOne caveat: placing a comment above the shebang means `#!/usr/bin/env node` is no longer the first line, so direct execution (`./scripts/run-ts.mjs`) would lose its interpreter hint. Running it as `node scripts/run-ts.mjs ...` (as the usage line documents) is unaffected. Let me know if you'd rather have the comment after the shebang instead.",
+  "pinSha": "dc0a7bc306871a14fe7a77e43514bbcaf4528c23",
+  "outputBytes": 113818
+}

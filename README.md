@@ -43,8 +43,11 @@ What exists today:
   `SPEND DRIFT` only when that interval is disjoint from the list band - so an unknown
   on/off-peak mix can never manufacture a false alarm.
 - **Suite** (`suite/`) — offline judged set, benchmark tasks through the real pi harness, drift
-  check; results in `suite/results/` (version-controlled), with USD cost computed from the
+  check; results in `suite/results/` (version-controlled), with USD **value** computed from the
   `roles.json` catalog snapshot × the off-peak multiplier (pi reports $0 for Ollama models).
+  Deterministic tasks are scored automatically (`scoring` spec: answer matching + pinned-copy git
+  state; pinned copies are reset to their pin before every run); subjective rubrics stay
+  `score: null` for review.
 
 ## Usage
 
