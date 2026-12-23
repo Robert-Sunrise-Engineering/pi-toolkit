@@ -12,13 +12,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  computeOffPeakMetering,
+  computePlanDrift,
   computeQuotaReport,
+  computeValuePerPercent,
+  formatOffPeakMetering,
+  formatPlanDrift,
   formatQuota,
+  formatValuePerPercent,
   readQuotaHistory,
   recordQuota,
   trackQuota,
   type QuotaSnapshot,
 } from "../extensions/feedback/quota.ts";
+import { isOffPeak, DEFAULT_OFFPEAK } from "../extensions/router/roles.ts";
 
 const HOUR = 3_600_000;
 const RESET = "2026-12-24T01:00:00Z";
@@ -174,8 +181,186 @@ describe("trackQuota", () => {
       const session = res.report.windows.find((w) => w.label === "session")!;
       assert.ok(Math.abs((session.burnPerHour ?? 0) - 2) < 1e-9, `burn=${session.burnPerHour}`);
       assert.ok(res.lines.some((l) => l.includes("session burn: -2.00 pp/h")), res.lines.join(" | "));
+      // The other §5.9 analyses ride along (pending-data notes count as lines).
+      assert.ok(res.lines.some((l) => l.startsWith("value/quotum:")), res.lines.join(" | "));
+      assert.ok(res.lines.some((l) => l.startsWith("H6a off-peak metering:")), res.lines.join(" | "));
+      assert.ok(res.lines.some((l) => l.startsWith("plan terms:")), res.lines.join(" | "));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// --- H6b: value-per-percent calibration --------------------------------------
+
+describe("computeValuePerPercent", () => {
+  const v = (ts: string, pct: number, valueUsd: number, over: Partial<QuotaSnapshot> = {}): QuotaSnapshot => ({
+    ts,
+    sessionId: "s1",
+    session: { remaining_percent: pct, resets_at: RESET },
+    valueUsd,
+    ...over,
+  });
+
+  it("pools same-session intervals into $ per 1% of quota", () => {
+    const r = computeValuePerPercent([
+      v("2026-12-23T19:00:00Z", 80, 0),
+      v("2026-12-23T20:00:00Z", 79, 0.01),
+      v("2026-12-23T21:00:00Z", 78, 0.02),
+    ]);
+    assert.equal(r.intervals, 2);
+    assert.ok(Math.abs((r.usdPerPercent ?? 0) - 0.01) < 1e-9, `got ${r.usdPerPercent}`);
+    const lines = formatValuePerPercent(r);
+    assert.ok(lines[0].includes("$0.0100 per 1% of session quota"), lines[0]);
+    assert.ok(lines[0].includes("full quota ~ $1.00"), lines[0]);
+    assert.ok(lines[1].includes("gate budget: 10k judge checks"), lines[1]);
+    assert.ok(lines[1].includes("76% of a full session quota"), lines[1]);
+  });
+
+  it("excludes cross-session pairs (value counter is per pi session)", () => {
+    const r = computeValuePerPercent([
+      v("2026-12-23T19:00:00Z", 80, 0.05),
+      v("2026-12-23T20:00:00Z", 79, 0.01, { sessionId: "s2" }), // new session: counter rebased
+      v("2026-12-23T21:00:00Z", 78, 0.02, { sessionId: "s2" }),
+    ]);
+    assert.equal(r.intervals, 1, "only the s2-s2 pair counts");
+    assert.equal(r.usdPerPercent, undefined, "1 interval < minIntervals -> pending");
+    assert.ok(r.note?.includes("pending"), r.note);
+  });
+
+  it("excludes cross-window pairs and snapshots without value", () => {
+    const r = computeValuePerPercent([
+      v("2026-12-23T19:00:00Z", 80, 0),
+      v("2026-12-23T20:00:00Z", 79, 0.01, { session: { remaining_percent: 79, resets_at: "2026-12-25T01:00:00Z" } }),
+      v("2026-12-23T21:00:00Z", 78, 0.02), // different window than #2 anyway
+      v("2026-12-23T22:00:00Z", 77, 0.03),
+    ]);
+    // pairs: (1,2) cross-window, (2,3) cross-window, (3,4) same window + value -> 1 interval
+    assert.equal(r.intervals, 1);
+    assert.equal(r.usdPerPercent, undefined);
+
+    const keyless = computeValuePerPercent([
+      v("2026-12-23T19:00:00Z", 80, 0),
+      v("2026-12-23T20:00:00Z", 79, 0.01),
+      v("2026-12-23T21:00:00Z", 78, 0.02),
+    ].map(({ valueUsd: _v, ...rest }) => rest)); // suite snapshots carry no value
+    assert.equal(keyless.intervals, 0);
+  });
+});
+
+// --- H6a: off-peak metering --------------------------------------------------
+
+const METER_RESET = "2026-02-10T01:00:00Z";
+const T0 = Date.parse("2026-02-04T00:00:00Z"); // Wednesday: on-peak 12:00-18:00 UTC
+
+/** Hourly-cumulative synthetic history: burn rate per hour -> snapshots at offsets. */
+function synthHistory(rateFn: (hourStart: number) => number, offsets: number[], resetsAt = METER_RESET): QuotaSnapshot[] {
+  let pp = 100;
+  const cum = new Map<number, number>([[T0, pp]]);
+  const end = T0 + Math.max(...offsets) * HOUR;
+  for (let h = T0; h < end; h += HOUR) {
+    pp -= rateFn(h);
+    cum.set(h + HOUR, pp);
+  }
+  return offsets.map((off) => ({
+    ts: new Date(T0 + off * HOUR).toISOString(),
+    session: { remaining_percent: Number(cum.get(T0 + off * HOUR)!.toFixed(6)), resets_at: resetsAt },
+    sessionId: "s1",
+  }));
+}
+
+describe("computeOffPeakMetering (H6a)", () => {
+  it("flat metering: on-peak and off-peak rates equal -> ratio ~1", () => {
+    const h = synthHistory(() => 1, [0, 6, 12, 18, 24, 30, 36, 42, 48]);
+    const m = computeOffPeakMetering(h, { offPeak: DEFAULT_OFFPEAK });
+    assert.equal(m.status, "flat", m.note);
+    assert.ok(Math.abs((m.ratio ?? 0) - 1) < 1e-6, `ratio=${m.ratio}`);
+    assert.ok(m.note.includes("does NOT save quota"), m.note);
+    assert.ok(formatOffPeakMetering(m)[0].startsWith("H6a off-peak metering: flat"));
+  });
+
+  it("discounted metering: on-peak burns 2x the off-peak rate -> ratio ~2", () => {
+    const h = synthHistory((hour) => (isOffPeak(new Date(hour), DEFAULT_OFFPEAK) ? 1 : 2), [0, 6, 12, 18, 24, 30, 36, 42, 48]);
+    const m = computeOffPeakMetering(h, { offPeak: DEFAULT_OFFPEAK });
+    assert.equal(m.status, "discounted", m.note);
+    assert.ok(Math.abs((m.ratio ?? 0) - 2) < 1e-6, `ratio=${m.ratio}`);
+    assert.ok(m.note.includes("H6 premise holds"), m.note);
+  });
+
+  it("identical on/off mix in every interval -> no-contrast, not a fake answer", () => {
+    // Exactly 24h intervals always contain 6 on-peak + 18 off-peak hours.
+    const h = synthHistory(() => 1, [8, 32, 56, 80]);
+    const m = computeOffPeakMetering(h, { offPeak: DEFAULT_OFFPEAK });
+    assert.equal(m.status, "no-contrast", m.note);
+    assert.ok(m.note.includes("sample across distinct windows"), m.note);
+  });
+
+  it("too few intervals / too little burn -> honest pending states", () => {
+    const one = synthHistory(() => 1, [0, 6]);
+    assert.equal(computeOffPeakMetering(one).status, "insufficient");
+    const tiny = synthHistory(() => 0.001, [0, 6, 12, 18]);
+    const m = computeOffPeakMetering(tiny);
+    assert.equal(m.status, "no-burn", m.note);
+    assert.ok(m.note.includes("flat or samples are too coarse"), m.note);
+  });
+});
+
+// --- Plan-terms drift --------------------------------------------------------
+
+describe("computePlanDrift", () => {
+  const w = (ts: string, sessionReset: string, purchasedUsd = 0): QuotaSnapshot => ({
+    ts,
+    session: { remaining_percent: 90, resets_at: sessionReset },
+    weekly: { remaining_percent: 70, resets_at: "2026-12-28T00:00:00Z" },
+    purchasedUsd,
+  });
+
+  it("stable cadence -> ok row, no alerts", () => {
+    const d = computePlanDrift([
+      w("2026-12-23T20:00:00Z", "2026-12-24T01:00:00Z"),
+      w("2026-12-24T00:00:00Z", "2026-12-24T01:00:00Z"),
+      w("2026-12-24T02:00:00Z", "2026-12-25T01:00:00Z"),
+      w("2026-12-25T02:00:00Z", "2026-12-26T01:00:00Z"),
+    ]);
+    const session = d.rows.find((r) => r.kind === "session-cadence")!;
+    assert.equal(session.status, "ok");
+    assert.ok(session.detail.includes("24h") && session.detail.includes("01:00Z"), session.detail);
+    assert.equal(d.rows.some((r) => r.status === "PLAN CHANGED"), false);
+  });
+
+  it("a moved reset hour is PLAN CHANGED (your terms really changed)", () => {
+    const d = computePlanDrift([
+      w("2026-12-23T20:00:00Z", "2026-12-24T01:00:00Z"),
+      w("2026-12-24T02:00:00Z", "2026-12-25T05:00:00Z"), // 28h gap
+    ]);
+    const row = d.rows.find((r) => r.status === "PLAN CHANGED")!;
+    assert.ok(row?.detail.includes("28h gap"), row?.detail);
+    assert.ok(row?.detail.includes("PRICE CHANGED"), row?.detail);
+    const lines = formatPlanDrift(d);
+    assert.ok(lines.some((l) => l.includes("plan terms: PLAN CHANGED")), lines.join(" | "));
+  });
+
+  it("a gap that is an exact multiple means an unobserved boundary, never an alarm", () => {
+    const d = computePlanDrift([
+      w("2026-12-23T20:00:00Z", "2026-12-24T01:00:00Z"),
+      w("2026-12-26T02:00:00Z", "2026-12-26T01:00:00Z"), // 48h gap: we missed one reset
+    ]);
+    assert.equal(d.rows.some((r) => r.status === "PLAN CHANGED"), false);
+    assert.ok(d.note?.includes("48h gap"), d.note);
+  });
+
+  it("purchased credits appearing = CASH STARTED", () => {
+    const d = computePlanDrift([
+      w("2026-12-23T20:00:00Z", "2026-12-24T01:00:00Z", 0),
+      w("2026-12-23T21:00:00Z", "2026-12-24T01:00:00Z", 3.5),
+    ]);
+    const row = d.rows.find((r) => r.status === "CASH STARTED")!;
+    assert.ok(row?.detail.includes("$3.50"), row?.detail);
+  });
+
+  it("before a reset boundary is observed the shape stays unverified", () => {
+    const d = computePlanDrift([w("2026-12-23T20:00:00Z", "2026-12-24T01:00:00Z")]);
+    assert.ok(d.note?.includes("plan shape unverified"), d.note);
+    assert.equal(formatPlanDrift(d).length, 1);
   });
 });

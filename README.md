@@ -70,7 +70,11 @@ Inside pi: `/policy status`, `/policy why <cmd>`, `/policy posture audit|balance
 - **Three currencies, never conflated (PLAN.md §5.9):** *value* = list-price equivalent
   (`valueUsd`, what your allowance plan is metered in) · *quota* = allowance burn rate and
   reset projection, tracked keylessly in `balance-history.jsonl` with a `RISK` warning when quota
-  would run out before its reset · *cash* = `purchased.balance_usd` ($0 today).
+  would run out before its reset · *cash* = `purchased.balance_usd` ($0 today). Three keyless
+  analyzers ride the same history: value-per-% calibration (turns the gate budget into "% of a
+  quota"), off-peak metering (H6a: does your plan actually discount off-peak?), and plan-terms
+  drift (a moved reset hour = the real price change). All report "pending" honestly until the
+  history is dense enough.
 
 ## Layout
 

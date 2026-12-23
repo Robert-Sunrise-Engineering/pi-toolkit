@@ -20,7 +20,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { readLedger, loadProposals, saveProposals, proposalsPath, type Proposal } from "../policy/ledger.ts";
 import { agentDir, repoRoot } from "../policy/rules.ts";
-import { loadRoles } from "../router/roles.ts";
+import { loadRoles, catalogPriceFor, isOffPeak, DEFAULT_OFFPEAK } from "../router/roles.ts";
 import { computeCalibration, type CalibrationReport } from "./calibration.ts";
 import { computeDrift, formatDrift, type DriftReport, type LiveEntry } from "./drift.ts";
 import { loadLivePrices } from "./pricing.ts";
@@ -47,6 +47,40 @@ function driftPath(): string {
 
 function sessionStatePath(): string {
   return join(agentDir(), "pi-toolkit", "session-state.json");
+}
+
+// ---------------------------------------------------------------------------
+// Session VALUE accumulator (PLAN.md §5.9): Ollama reports cost 0, so value
+// = tokens x roles.json catalog price x off-peak multiplier - the same math
+// the suite uses. Fed by assistant message_end usage; reset per session
+// (never on reload). Feeds each quota snapshot's `valueUsd`, which is what
+// makes the keyless value/quotum calibration (H6b) possible.
+// ---------------------------------------------------------------------------
+
+let sessionValue = { input: 0, output: 0, cacheRead: 0, usd: 0 };
+
+function accumulateValue(message: {
+  model?: unknown;
+  usage?: { input?: number; output?: number; cacheRead?: number } | null | undefined;
+}): void {
+  try {
+    if (!message?.usage || typeof message.model !== "string") return;
+    const roles = loadRoles();
+    const price = catalogPriceFor(roles.catalog ?? {}, message.model);
+    if (!price) return;
+    const cfg = roles.offPeak ?? DEFAULT_OFFPEAK;
+    const mult = isOffPeak(new Date(), cfg) ? cfg.multiplier : 1;
+    const input = message.usage.input ?? 0;
+    const output = message.usage.output ?? 0;
+    const cacheRead = message.usage.cacheRead ?? 0;
+    sessionValue.input += input;
+    sessionValue.output += output;
+    sessionValue.cacheRead += cacheRead;
+    sessionValue.usd +=
+      ((input * (price.input ?? 0) + output * (price.output ?? 0) + cacheRead * (price.cached ?? 0)) * mult) / 1_000_000;
+  } catch {
+    /* value accounting must never break a message */
+  }
 }
 
 /** Collect live catalog entries for every provider any role references. */
@@ -105,7 +139,9 @@ async function runDrift(ctx: ExtensionContext, priceTimeoutMs = 5000): Promise<D
   // Quota history (PLAN.md §5.9): record the gateway sample and append the
   // burn/projection trend lines ("session burn: -1.2 pp/h ... <- RISK").
   if (spend.snapshot) {
-    const tracked = trackQuota(spend.snapshot);
+    spend.snapshot.sessionId ??= safe(() => ctx.sessionManager.getSessionId(), undefined);
+    spend.snapshot.valueUsd = sessionValue.usd;
+    const tracked = trackQuota(spend.snapshot, { offPeak: roles.offPeak ?? DEFAULT_OFFPEAK });
     spend.context = [...(spend.context ?? []), ...tracked.lines];
   }
   const report = computeDrift(roles, live, {
@@ -187,9 +223,17 @@ function proposeThresholds(factor: number, reason: string, report: CalibrationRe
 }
 
 export default function (pi: ExtensionAPI) {
+  // Value accumulation for quota snapshots (PLAN.md §5.9).
+  pi.on("message_end", (event) => {
+    if (event.message.role !== "assistant") return;
+    accumulateValue(event.message as { model?: unknown; usage?: { input?: number; output?: number; cacheRead?: number } });
+  });
+
   // Drift detection on session start (§8.2): report file always, notify only
   // when something changed. Never auto-swaps a role binding.
   pi.on("session_start", async (event, ctx) => {
+    // A new session starts a new value counter (a reload continues the same one).
+    if (event.reason !== "reload") sessionValue = { input: 0, output: 0, cacheRead: 0, usd: 0 };
     if (event.reason === "reload" && process.env.PI_TOOLKIT_NO_DRIFT) return;
     try {
       const report = await runDrift(ctx, 2500);

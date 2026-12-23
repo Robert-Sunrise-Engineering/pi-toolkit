@@ -69,7 +69,7 @@ import { trackQuota } from "../extensions/feedback/quota.ts";
  */
 const VALUE_BASIS =
   "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this";
-import { loadRoles, isOffPeak, DEFAULT_OFFPEAK } from "../extensions/router/roles.ts";
+import { loadRoles, isOffPeak, DEFAULT_OFFPEAK, catalogPriceFor } from "../extensions/router/roles.ts";
 import { readLedger } from "../extensions/policy/ledger.ts";
 import { classifyHttp } from "./systemone-client.ts";
 import cases, { DEFAULT_CWD, type JudgedCase } from "./judged/cases.ts";
@@ -97,19 +97,6 @@ interface UsageLike {
   output?: number;
   cacheRead?: number;
   cost?: { total?: number };
-}
-
-/**
- * Price lookup tolerant of key styles: roles.json uses "ollama/x:cloud",
- * pi's events carry the bare id "x:cloud".
- */
-function catalogPriceFor(
-  catalog: Record<string, { input?: number; output?: number; cached?: number }>,
-  modelId: string,
-): { input?: number; output?: number; cached?: number } | undefined {
-  if (catalog[modelId]) return catalog[modelId];
-  const key = Object.keys(catalog).find((k) => (k.includes("/") ? k.slice(k.indexOf("/") + 1) : k) === modelId);
-  return key ? catalog[key] : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -628,7 +615,7 @@ async function runDrift(): Promise<void> {
   // burn/projection trend lines to the report's spend section.
   let quotaRisk: string | undefined;
   if (spend.snapshot) {
-    const tracked = trackQuota(spend.snapshot);
+    const tracked = trackQuota(spend.snapshot, { offPeak: roles.offPeak ?? DEFAULT_OFFPEAK });
     spend.context = [...(spend.context ?? []), ...tracked.lines];
     quotaRisk = tracked.risk;
   }

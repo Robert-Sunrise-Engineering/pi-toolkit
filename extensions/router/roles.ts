@@ -126,6 +126,21 @@ export function idSchemes(id: string): string[] {
   return [...new Set(out)];
 }
 
+/**
+ * Price lookup tolerant of key styles: roles.json uses "ollama/x:cloud",
+ * pi's events and the gateway use the bare id "x:cloud" (or "cloud/x").
+ * Shared by the suite's value accounting and the feedback extension's
+ * session-value accumulator (PLAN.md §5.9).
+ */
+export function catalogPriceFor(
+  catalog: NonNullable<RolesFile["catalog"]>,
+  modelId: string,
+): NonNullable<RolesFile["catalog"]>[string] | undefined {
+  if (catalog[modelId]) return catalog[modelId];
+  const key = Object.keys(catalog).find((k) => (k.includes("/") ? k.slice(k.indexOf("/") + 1) : k) === modelId);
+  return key ? catalog[key] : undefined;
+}
+
 /** Candidate model refs for a role at a point in time, in priority order. */
 export function roleCandidates(role: RoleBinding, now: Date, offPeak: OffPeak = DEFAULT_OFFPEAK): string[] {
   const out: string[] = [];

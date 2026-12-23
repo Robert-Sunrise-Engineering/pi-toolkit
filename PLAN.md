@@ -993,15 +993,28 @@ cost −0.17pp while +8 other requests cost −1.06pp - so it tracks token/value
 therefore the right quota proxy; gateway request counts are not. `valueUsd` is what an
 allowance plan is denominated in, which is why the cost feature survives the plan change.
 
-**Open empirical questions (data now collected by `quota.ts`):**
+**Open empirical questions - analyzers implemented, pending data (surfaced by `/suite status`
+and the drift CLI as `value/quotum:`, `H6a off-peak metering:`, `plan terms:` lines):**
 - **H6a** - does the grandfathered plan meter off-peak at ×0.5? If not, off-peak routing saves
-  list value but not quota and H6's conclusion inverts for this account. Test: burn (pp/h) in
-  on-peak vs off-peak hours from `balance-history.jsonl` joined with the gateway's hourly buckets.
-- **H6b** - value-per-percent (plan size in list USD per 1% of quota) from `usage_usd` vs drawdown;
-  needs `OLLAMA_API_KEY`, then every report can speak in "% of quota".
-- **Plan-terms drift** - the allowance shape (daily reset 01:00Z, weekly window, % curve) is itself
-  a price. A cadence/curve change in the history is the real PRICE CHANGED for this account;
-  neither the pricing table nor `usage_usd` can see it.
+  list value but not quota and H6's conclusion inverts for this account.
+  → `computeOffPeakMetering`: fits `dPp = a·onHours + b·offHours` (no intercept; idle does not
+  burn) over same-window snapshot pairs and classifies `flat` (ratio ≈1, "does NOT save quota") /
+  `discounted` (ratio ≈2, "H6 premise holds") / `no-contrast` (every interval has the same
+  on/off mix → tells you to sample one run inside 12:00–18:00 UTC and one overnight) /
+  `insufficient` / `no-burn`. Never invents a discount.
+- **H6b** - plan size in list USD per 1% of quota, which lets every report speak in "% of quota"
+  and turns the gate budget into quota terms ("10k judge checks ≈ $0.76 ≈ X% of a full quota").
+  → `computeValuePerPercent`, KEYLESS: the feedback extension accumulates session value from
+  `message_end` usage × roles catalog price × off-peak (Ollama reports cost 0), stored on each
+  snapshot as `valueUsd` + `sessionId`; pooled `ΣΔvalue / ΣΔpp` over same-session,
+  same-window pairs only. Needs ≥2 intervals / ≥0.5pp; an API key would cross-check it against
+  `usage_usd` but is no longer required.
+- **Plan-terms drift** - the allowance shape (daily reset, weekly window) is itself a price; a
+  cadence change is the real PRICE CHANGED for this account and neither the pricing table nor
+  `usage_usd` can see it. → `computePlanDrift`: gap between observed distinct resets is verified
+  against the expected cadence; an exact multiple (24h, 48h, …) means an unobserved boundary and
+  is noted, never alarmed; a non-multiple (e.g. 28h gap = reset hour moved) → `PLAN CHANGED`.
+  Also detects `CASH STARTED` when `purchasedUsd` goes above $0 (allowance exhausted).
 
 ---
 

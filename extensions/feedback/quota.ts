@@ -25,6 +25,7 @@ import { dirname, join } from "node:path";
 
 import { agentDir } from "../policy/rules.ts";
 import { rotateLedger } from "../policy/ledger.ts";
+import { isOffPeak, DEFAULT_OFFPEAK, type OffPeak } from "../router/roles.ts";
 
 export interface QuotaWindow {
   remaining_percent?: number;
@@ -40,6 +41,12 @@ export interface QuotaSnapshot {
   purchasedUsd?: number;
   /** Gateway request count for the 24h range, as coarse activity context. */
   requests24h?: number;
+  /**
+   * Cumulative VALUE (list-price USD) consumed in the recording pi session
+   * (PLAN.md §5.9) - fed by message_end usage x roles catalog price. Paired
+   * with `sessionId` above: value intervals require matching ids.
+   */
+  valueUsd?: number;
   /** Where the snapshot came from, e.g. the gateway host. */
   source?: string;
 }
@@ -207,12 +214,294 @@ export function formatQuota(report: QuotaReport): string[] {
   });
 }
 
+// ---------------------------------------------------------------------------
+// H6b: value-per-percent calibration (PLAN.md §5.9) - keyless plan sizing
+// ---------------------------------------------------------------------------
+
+/** Both sides are in the same session window with numeric percentages. */
+function sameWindow(a: QuotaSnapshot | undefined, b: QuotaSnapshot | undefined): boolean {
+  const ra = a?.session?.resets_at;
+  return (
+    !!ra &&
+    ra === b?.session?.resets_at &&
+    typeof a?.session?.remaining_percent === "number" &&
+    typeof b?.session?.remaining_percent === "number"
+  );
+}
+
+export interface ValuePerPercent {
+  /** USD of list VALUE consumed per 1 percentage point of session quota. */
+  usdPerPercent?: number;
+  intervals: number;
+  totalPp: number;
+  totalValueUsd: number;
+  note?: string;
+}
+
+/**
+ * Pool same-session, same-window snapshot pairs: usdPerPercent = sum(dValue)
+ * / sum(dPp). Pooled (not averaged ratios) so tiny intervals cannot dominate.
+ * Value is cumulative-per-pi-session, so pairs must share `sessionId` and the
+ * value counter must not decrease.
+ */
+export function computeValuePerPercent(
+  history: QuotaSnapshot[],
+  opts: { minIntervals?: number; minTotalPp?: number; minIntervalPp?: number } = {},
+): ValuePerPercent {
+  const minIntervals = opts.minIntervals ?? 2;
+  const minTotalPp = opts.minTotalPp ?? 0.5;
+  const minIntervalPp = opts.minIntervalPp ?? 0.05;
+  const out: ValuePerPercent = { intervals: 0, totalPp: 0, totalValueUsd: 0 };
+
+  for (let i = 1; i < history.length; i++) {
+    const prev = history[i - 1];
+    const cur = history[i];
+    if (!sameWindow(prev, cur)) continue;
+    if (prev.sessionId !== cur.sessionId) continue; // counter is per pi session
+    if (typeof prev.valueUsd !== "number" || typeof cur.valueUsd !== "number") continue;
+    const dpp = (prev.session!.remaining_percent as number) - (cur.session!.remaining_percent as number);
+    const dval = cur.valueUsd - prev.valueUsd;
+    if (dpp < minIntervalPp || dval < 0) continue;
+    out.intervals++;
+    out.totalPp += dpp;
+    out.totalValueUsd += dval;
+  }
+
+  if (out.intervals < minIntervals || out.totalPp < minTotalPp) {
+    out.note = `${out.intervals}/${minIntervals} same-session intervals, ${out.totalPp.toFixed(2)}pp burned (need ${minTotalPp}pp) - value/quotum calibration pending`;
+    return out;
+  }
+  out.usdPerPercent = out.totalValueUsd / out.totalPp;
+  return out;
+}
+
+export function formatValuePerPercent(v: ValuePerPercent): string[] {
+  if (v.usdPerPercent === undefined) return v.note ? [`value/quotum: ${v.note}`] : [];
+  const full = v.usdPerPercent * 100;
+  const lines = [
+    `value/quotum: $${v.usdPerPercent.toFixed(4)} per 1% of session quota (${v.intervals} intervals, ${v.totalPp.toFixed(2)}pp / $${v.totalValueUsd.toFixed(4)}) -> full quota ~ $${full.toFixed(2)} of list value`,
+  ];
+  // Gate budget (PLAN.md §5.4): ~10k judge checks ~ $0.76 of value at ~316-token states.
+  const gatePct = 0.76 / v.usdPerPercent;
+  if (Number.isFinite(gatePct) && gatePct > 0) {
+    lines.push(`gate budget: 10k judge checks ~ $0.76 value ~ ${gatePct < 10 ? gatePct.toFixed(2) : Math.round(gatePct)}% of a full session quota`);
+  }
+  return lines;
+}
+
+// ---------------------------------------------------------------------------
+// H6a: does the plan meter off-peak at a discount? (PLAN.md §5.9)
+// ---------------------------------------------------------------------------
+
+export interface OffPeakMetering {
+  status: "insufficient" | "no-contrast" | "no-burn" | "flat" | "discounted" | "inconclusive";
+  intervals: number;
+  onPeakPpPerHour?: number;
+  offPeakPpPerHour?: number;
+  /** on-peak pp/h divided by off-peak pp/h: ~1 = flat, ~2 = 0.5x discount. */
+  ratio?: number;
+  note: string;
+}
+
+const HOUR_MS = 3_600_000;
+
+/** Overlap-weighted on/off-peak hours inside [t0, t1), classified by hour start. */
+function hourSplit(t0: number, t1: number, offPeak: OffPeak): { on: number; off: number } {
+  let on = 0;
+  let off = 0;
+  for (let h = Math.floor(t0 / HOUR_MS) * HOUR_MS; h < t1; h += HOUR_MS) {
+    const overlap = Math.min(t1, h + HOUR_MS) - Math.max(t0, h);
+    if (overlap <= 0) continue;
+    if (isOffPeak(new Date(h), offPeak)) off += overlap / HOUR_MS;
+    else on += overlap / HOUR_MS;
+  }
+  return { on, off };
+}
+
+/**
+ * Fit dPp = a*onHours + b*offHours (no intercept: idle time does not burn)
+ * across same-window snapshot intervals, then read a/b.
+ *
+ * Honest failure modes: too few intervals -> insufficient; every interval has
+ * the same on/off mix (collinear design) -> no-contrast, with advice; no
+ * measurable burn -> no-burn. Never invents a discount.
+ */
+export function computeOffPeakMetering(
+  history: QuotaSnapshot[],
+  opts: { offPeak?: OffPeak; minIntervals?: number; minTotalPp?: number } = {},
+): OffPeakMetering {
+  const offPeak = opts.offPeak ?? DEFAULT_OFFPEAK;
+  const minIntervals = opts.minIntervals ?? 3;
+  const minTotalPp = opts.minTotalPp ?? 0.5;
+
+  let sOO = 0,
+    sFF = 0,
+    sOF = 0,
+    sOD = 0,
+    sFD = 0;
+  let intervals = 0;
+  let totalPp = 0;
+
+  for (let i = 1; i < history.length; i++) {
+    const prev = history[i - 1];
+    const cur = history[i];
+    if (!sameWindow(prev, cur)) continue;
+    const t0 = Date.parse(prev.ts);
+    const t1 = Date.parse(cur.ts);
+    if (!Number.isFinite(t0) || !Number.isFinite(t1) || t1 <= t0) continue;
+    const dpp = (prev.session!.remaining_percent as number) - (cur.session!.remaining_percent as number);
+    if (dpp <= 0) continue;
+    const { on, off } = hourSplit(t0, t1, offPeak);
+    if (on <= 0 && off <= 0) continue;
+    intervals++;
+    totalPp += dpp;
+    sOO += on * on;
+    sFF += off * off;
+    sOF += on * off;
+    sOD += on * dpp;
+    sFD += off * dpp;
+  }
+
+  const base = { intervals };
+  if (intervals < minIntervals) {
+    return { ...base, status: "insufficient", note: `insufficient (${intervals}/${minIntervals} same-window intervals with burn)` };
+  }
+  if (totalPp < minTotalPp) {
+    return { ...base, status: "no-burn", note: `no measurable burn (${totalPp.toFixed(2)}pp total - quota is flat or samples are too coarse)` };
+  }
+  const det = sOO * sFF - sOF * sOF;
+  if (!(Math.abs(det) > 1e-9)) {
+    return {
+      ...base,
+      status: "no-contrast",
+      note: `no contrast: every sampled interval mixes on/off-peak identically - sample across distinct windows (one run inside 12:00-18:00 UTC, one overnight) to separate the rates`,
+    };
+  }
+  const a = Math.max(0, (sOD * sFF - sFD * sOF) / det);
+  const b = Math.max(0, (sFD * sOO - sOD * sOF) / det);
+  if (a + b <= 0.01) {
+    return { ...base, status: "no-burn", note: "no measurable burn in either window" };
+  }
+  const ratio = b > 1e-9 ? a / b : Number.POSITIVE_INFINITY;
+  const nums = `on ${a.toFixed(2)} pp/h vs off ${b.toFixed(2)} pp/h (ratio ${Number.isFinite(ratio) ? ratio.toFixed(2) : "inf"}, ${intervals} intervals)`;
+
+  if (ratio >= 0.8 && ratio <= 1.25) {
+    return { ...base, status: "flat", onPeakPpPerHour: a, offPeakPpPerHour: b, ratio, note: `flat: ${nums} - off-peak does NOT save quota; off-peak routing saves list value only (H6 economic premise fails for this plan)` };
+  }
+  if (ratio >= 1.6) {
+    return { ...base, status: "discounted", onPeakPpPerHour: a, offPeakPpPerHour: b, ratio, note: `discounted: ${nums} - off-peak meters cheaper, so off-peak routing saves quota too (H6 premise holds)` };
+  }
+  return { ...base, status: "inconclusive", onPeakPpPerHour: a, offPeakPpPerHour: b, ratio, note: `inconclusive: ${nums} - neither flat nor a clean 0.5x; need more/contrasting samples` };
+}
+
+export function formatOffPeakMetering(m: OffPeakMetering): string[] {
+  return [`H6a off-peak metering: ${m.note}`];
+}
+
+// ---------------------------------------------------------------------------
+// Plan-terms drift (PLAN.md §5.9): your deal is itself a price
+// ---------------------------------------------------------------------------
+
+export interface PlanRow {
+  kind: "session-cadence" | "weekly-cadence" | "cash";
+  status: "ok" | "PLAN CHANGED" | "CASH STARTED";
+  detail: string;
+}
+
+export interface PlanDrift {
+  rows: PlanRow[];
+  note?: string;
+}
+
+function distinctResets(history: QuotaSnapshot[], pick: (s: QuotaSnapshot) => string | undefined): string[] {
+  const set = new Set<string>();
+  for (const s of history) {
+    const v = pick(s);
+    if (v) set.add(v);
+  }
+  return [...set].sort((a, b) => Date.parse(a) - Date.parse(b));
+}
+
+/**
+ * Detect changes to the allowance TERMS: reset cadence (a moved reset hour or
+ * a non-multiple gap = the plan itself changed) and the cash transition (the
+ * moment purchased credits start being spent). Gaps that are exact multiples
+ * of the expected cadence mean we simply did not observe a boundary - noted,
+ * never reported as a change.
+ */
+export function computePlanDrift(
+  history: QuotaSnapshot[],
+  opts: { sessionHours?: number; weeklyHours?: number; toleranceHours?: number } = {},
+): PlanDrift {
+  const sessionHours = opts.sessionHours ?? 24;
+  const weeklyHours = opts.weeklyHours ?? 168;
+  const tol = opts.toleranceHours ?? 1;
+  const rows: PlanRow[] = [];
+  const notes: string[] = [];
+
+  const cadence = (kind: "session-cadence" | "weekly-cadence", label: string, expected: number, resets: string[]): void => {
+    if (resets.length < 2) return;
+    let stable = 0;
+    for (let i = 1; i < resets.length; i++) {
+      const gapH = (Date.parse(resets[i]) - Date.parse(resets[i - 1])) / 3_600_000;
+      if (Math.abs(gapH - expected) <= tol) {
+        stable++;
+      } else if (Math.abs(gapH % expected) <= tol || Math.abs((gapH % expected) - expected) <= tol) {
+        notes.push(`${label} cadence unverified across a ${Math.round(gapH)}h gap (a reset boundary was not observed)`);
+      } else {
+        rows.push({ kind, status: "PLAN CHANGED", detail: `${label} reset cadence moved: ${Math.round(gapH)}h gap between observed resets (expected ${expected}h) - your allowance terms changed; treat as the real PRICE CHANGED` });
+        return;
+      }
+    }
+    if (stable > 0) {
+      const last = resets[resets.length - 1];
+      const hh = last.slice(11, 16);
+      rows.push({ kind, status: "ok", detail: `${label} cadence stable: ${expected}h (reset ${hh}Z, ${stable} verified gap${stable > 1 ? "s" : ""})` });
+    }
+  };
+
+  const sessionResets = distinctResets(history, (s) => s.session?.resets_at);
+  const weeklyResets = distinctResets(history, (s) => s.weekly?.resets_at);
+  cadence("session-cadence", "session", sessionHours, sessionResets);
+  cadence("weekly-cadence", "weekly", weeklyHours, weeklyResets);
+
+  // Cash transition: the included allowance ran out and credits are in use.
+  const firstPaid = history.findIndex((s, i) => (s.purchasedUsd ?? 0) > 0 && history.slice(0, i).some((p) => (p.purchasedUsd ?? 0) === 0));
+  if (firstPaid >= 0) {
+    rows.push({ kind: "cash", status: "CASH STARTED", detail: `purchased credits now in use ($${(history[firstPaid].purchasedUsd ?? 0).toFixed(2)}) at ${history[firstPaid].ts} - value now equals cash out of pocket` });
+  }
+
+  const note =
+    sessionResets.length < 2
+      ? `plan shape unverified: need snapshots spanning >=1 session reset (next observed boundary: ${sessionResets[0] ?? "unknown"})`
+      : notes.length
+        ? notes.join("; ")
+        : undefined;
+  return { rows, note };
+}
+
+export function formatPlanDrift(d: PlanDrift): string[] {
+  const oks = d.rows.filter((r) => r.status === "ok").map((r) => `plan terms: ${r.detail}`);
+  const alerts = d.rows.filter((r) => r.status !== "ok").map((r) => `plan terms: ${r.status} - ${r.detail}`);
+  const note = d.note ? [`plan terms: ${d.note}`] : [];
+  return [...alerts, ...oks, ...note];
+}
+
 /** Record the snapshot, then analyze the whole history (best-effort, never throws). */
 export function trackQuota(
   snapshot: QuotaSnapshot,
-  opts: { path?: string; now?: Date; minSamples?: number; minSpanHours?: number } = {},
+  opts: { path?: string; now?: Date; minSamples?: number; minSpanHours?: number; offPeak?: OffPeak } = {},
 ): { lines: string[]; risk?: string; report: QuotaReport } {
   recordQuota(snapshot, opts.path);
-  const report = computeQuotaReport(readQuotaHistory(opts.path), opts.now, opts);
-  return { lines: formatQuota(report), risk: report.risk, report };
+  const history = readQuotaHistory(opts.path);
+  const report = computeQuotaReport(history, opts.now, opts);
+  const lines = report.latest
+    ? [
+        ...formatQuota(report),
+        ...formatValuePerPercent(computeValuePerPercent(history)),
+        ...formatOffPeakMetering(computeOffPeakMetering(history, { offPeak: opts.offPeak })),
+        ...formatPlanDrift(computePlanDrift(history)),
+      ]
+    : [];
+  return { lines, risk: report.risk, report };
 }
