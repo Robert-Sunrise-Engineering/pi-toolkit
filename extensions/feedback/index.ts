@@ -94,14 +94,16 @@ async function runDrift(ctx: ExtensionContext, priceTimeoutMs = 5000): Promise<D
   // Independent price source (ollama.com, cached 24h) - the registry alone
   // cannot see a price change (it reports 0 for every Ollama model).
   const prices = await loadLivePrices({ timeoutMs: priceTimeoutMs });
-  // Optional spend cross-check (ollama.com/api/usage) - skipped without
-  // OLLAMA_API_KEY, and never allowed to fail the drift check.
+  // Optional spend cross-check: local gateway first (keyless - activity and
+  // allowance), ollama.com only if a key exists and the gateway is thin.
+  // Never allowed to fail the drift check.
   const spend = await loadSpendReport(roles, { timeoutMs: priceTimeoutMs });
   const report = computeDrift(roles, live, {
     livePrices: prices.prices,
     priceSource: prices.source,
     spendRows: spend.rows,
     spendSource: spend.source,
+    spendContext: spend.context,
   });
   safe(() => {
     writeFileSync(driftPath(), JSON.stringify(report, null, 2), "utf8");

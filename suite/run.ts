@@ -617,14 +617,15 @@ async function runDrift(): Promise<void> {
     priceSource: prices.source,
     spendRows: spend.rows,
     spendSource: spend.source,
+    spendContext: spend.context,
   });
   console.log(formatDrift(report));
   console.log("");
   console.log("note: presence heuristic from the local daemon's pulled-model list;");
   console.log("      cloud models may be available without being pulled.");
   console.log("      prices: published ollama.com table, independent of pi's registry.");
-  console.log("      spend:  ollama.com/api/usage (set OLLAMA_API_KEY to enable) - derived effective");
-  console.log("              prices from actual charges; only disjoint-from-list alarms.");
+  console.log("      spend:  local gateway /api/usage + /api/balance (no key) gives activity and");
+  console.log("              allowance; set OLLAMA_API_KEY for dollar-level price derivation.");
   console.log("      Run '/suite status' inside pi for the same report plus recent results.");
 }
 

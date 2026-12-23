@@ -15,11 +15,15 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  buildSpendReport,
   compareSpend,
   computeSpendDrift,
   deriveInputPrice,
+  formatBalance,
+  hasUsableMetrics,
   loadSpendReport,
   onPeakBuckets,
+  summarizeCounts,
   type UsageBucket,
   type UsageResponse,
 } from "../extensions/feedback/spend.ts";
@@ -205,10 +209,131 @@ describe("computeSpendDrift", () => {
   });
 });
 
+describe("local gateway helpers (no API key)", () => {
+  it("hasUsableMetrics: request counts alone cannot derive a price", () => {
+    const thin: UsageResponse = {
+      range: "24h",
+      granularity: "hour",
+      from: "x",
+      until: "y",
+      totals: { request_count: 1677, groups: [{ model: "mimo-v2.6-flash", request_count: 1055 }] },
+      buckets: [],
+    };
+    assert.equal(hasUsableMetrics(thin), false);
+    const rich: UsageResponse = {
+      ...thin,
+      totals: { request_count: 1677, groups: [{ model: "mimo-v2.6-flash", request_count: 1055, usage_usd: 0.4, input_tokens: 900_000 }] },
+    };
+    assert.equal(hasUsableMetrics(rich), true);
+    assert.equal(hasUsableMetrics(undefined), false);
+  });
+
+  it("summarizeCounts ranks by requests and shows total + range", () => {
+    const u: UsageResponse = {
+      range: "24h",
+      granularity: "hour",
+      from: "x",
+      until: "y",
+      totals: {
+        request_count: 1677,
+        groups: [
+          { model: "mimo-v2.6-flash", request_count: 1055 },
+          { model: "clef-2:35b-a3b", request_count: 227 },
+          { model: "web_search", request_count: 7 },
+        ],
+      },
+      buckets: [],
+    };
+    const s = summarizeCounts(u, 2)!;
+    assert.ok(s.startsWith("mimo-v2.6-flash 1055, clef-2:35b-a3b 227"), s);
+    assert.ok(s.includes("+1 more"), s);
+    assert.ok(s.includes("total 1677 requests, 24h"), s);
+    assert.equal(summarizeCounts(undefined), undefined);
+  });
+
+  it("formatBalance understands both the daemon's shape and the documented one", () => {
+    const daemon = formatBalance({
+      included: { session: { remaining_percent: 80.47, resets_at: "2026-12-24T01:00:00Z" }, weekly: { remaining_percent: 74.21 } },
+      purchased: { balance_usd: 0 },
+    })!;
+    assert.ok(daemon.includes("session 80.5% left"), daemon);
+    assert.ok(daemon.includes("resets 2026-12-24T01:00Z"), daemon);
+    assert.ok(daemon.includes("weekly 74.2% left"), daemon);
+    assert.ok(daemon.includes("purchased balance $0.00"), daemon);
+
+    const documented = formatBalance({ balance_usd: 72.5, allowance_usd: 100, period: "2026-12" })!;
+    assert.ok(documented.includes("balance $72.50") && documented.includes("allowance $100.00 2026-12"), documented);
+    assert.equal(formatBalance(undefined), undefined);
+  });
+});
+
+describe("buildSpendReport (layered source selection)", () => {
+  const thinLocal = {
+    u24: {
+      range: "24h",
+      granularity: "hour" as const,
+      from: "x",
+      until: "y",
+      totals: { request_count: 1677, groups: [{ model: "mimo-v2.6-flash", request_count: 1055 }] },
+      buckets: [],
+    } as UsageResponse,
+    balance: { included: { session: { remaining_percent: 80.47, resets_at: "2026-12-24T01:00:00Z" } }, purchased: { balance_usd: 0 } },
+  };
+  const richRemote30: UsageResponse = {
+    range: "30d",
+    granularity: "day",
+    from: "x",
+    until: "y",
+    totals: {
+      groups: [{ model: "mimo-v2.6-flash", usage_usd: billAt(0.28), input_tokens: 100_000, cached_input_tokens: 40_000, output_tokens: 20_000 }],
+    },
+    buckets: [],
+  };
+
+  it("gateway counts-only + no key: no verdicts, but activity and allowance are reported", () => {
+    const r = buildSpendReport({ roles, local: thinLocal, hasApiKey: false });
+    assert.deepEqual(r.rows, []);
+    assert.ok(r.source.includes("request counts only") && r.source.includes("OLLAMA_API_KEY"), r.source);
+    assert.ok(r.context?.some((l) => l.startsWith("activity by model:")), JSON.stringify(r.context));
+    assert.ok(r.context?.some((l) => l.startsWith("allowance:")), JSON.stringify(r.context));
+  });
+
+  it("gateway relays dollars+tokens: derivation runs keylessly", () => {
+    const richLocal = { ...thinLocal, u30: richRemote30 };
+    const r = buildSpendReport({ roles, local: richLocal, hasApiKey: false, spend: { minTokens: 20_000 } });
+    assert.equal(r.rows.find((x) => x.model.includes("mimo"))?.status, "SPEND DRIFT");
+    assert.ok(r.source.includes("no API key"), r.source);
+  });
+
+  it("thin gateway + key: derivation comes from ollama.com", () => {
+    const r = buildSpendReport({ roles, local: thinLocal, remote: { u30: richRemote30 }, hasApiKey: true, spend: { minTokens: 20_000 } });
+    assert.equal(r.rows.find((x) => x.model.includes("mimo"))?.status, "SPEND DRIFT");
+    assert.ok(r.source.includes("OLLAMA_API_KEY"), r.source);
+  });
+
+  it("gateway down + no key: says so, never throws", () => {
+    const r = buildSpendReport({ roles, local: { error: "ECONNREFUSED 127.0.0.1:11434" }, hasApiKey: false });
+    assert.deepEqual(r.rows, []);
+    assert.ok(r.source.includes("unreachable"), r.source);
+    assert.ok(r.context?.some((l) => l.includes("ECONNREFUSED")), JSON.stringify(r.context));
+  });
+
+  it("key present but remote fails: the failure is reported, not swallowed silently", () => {
+    const r = buildSpendReport({
+      roles,
+      local: { error: "local usage api 404" },
+      remote: { error: "ollama.com/api/usage: usage api 401 (OLLAMA_API_KEY rejected)" },
+      hasApiKey: true,
+    });
+    assert.deepEqual(r.rows, []);
+    assert.ok(r.source.includes("401"), r.source);
+  });
+});
+
 describe("loadSpendReport", () => {
-  it("without OLLAMA_API_KEY: skipped with a note, no network, no failure", async () => {
-    const report = await loadSpendReport(roles, { env: {} });
+  it("without OLLAMA_API_KEY: no verdicts, source explains why, never fails", async () => {
+    const report = await loadSpendReport(roles, { env: {}, timeoutMs: 500 });
     assert.deepEqual(report.rows, []);
-    assert.ok(report.source.includes("OLLAMA_API_KEY"), report.source);
+    assert.ok(report.source.includes("OLLAMA_API_KEY") || report.source.includes("unreachable"), report.source);
   });
 });

@@ -1135,6 +1135,21 @@ are isolated where `m == 1` is known and the test becomes a tight point comparis
 `minTokens` non-cached input the row is `insufficient`, never a verdict. No key / API failure /
 shape change degrades to a note in the report - the list-price alarm above still runs.
 
+**Local gateway discovery (keyless):** the local daemon forwards the account endpoints with NO
+API key - `GET http://127.0.0.1:11434/api/usage?range=24h|7d|30d&group_by=model` and
+`GET /api/balance` both return 200 on the signed-in session (daemon 0.40.25, strict query
+validation: unknown params → 400). Verified limits of that relay: **groups carry only
+`{model, request_count}`** - no `usage_usd`, no token counts, at any range - while `/api/balance`
+returns `{included:{session,weekly}.remaining_percent + resets_at, purchased.balance_usd}`
+(different from the documented `{balance_usd, allowance_usd, period}` shape; both are handled).
+So the spend report is layered (`buildSpendReport` in `spend.ts`):
+1. **local gateway** - always attempted first; provides **activity by model** and **allowance
+   remaining** keylessly, and runs full price derivation automatically IF a daemon ever relays
+   `usage_usd`/tokens;
+2. **ollama.com/api/usage with `OLLAMA_API_KEY`** - consulted only when a key exists AND the
+   gateway cannot derive prices (the case today);
+3. neither - the report states why; the list-price alarm is unaffected.
+
 **Response:** write a drift report and surface it with `/suite status`. Never auto-swap.
 
 **Promotion:** the only path from "new model" to "role binding" is

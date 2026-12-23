@@ -36,6 +36,14 @@ import { isOffPeak, DEFAULT_OFFPEAK, type OffPeak } from "../router/roles.ts";
 import type { RolesFile } from "../router/roles.ts";
 
 export const USAGE_URL = "https://ollama.com/api/usage";
+export const DEFAULT_LOCAL_HOST = "http://127.0.0.1:11434";
+
+/** OLLAMA_HOST convention: bare host, host:port, or a full URL. */
+export function localHost(env: Record<string, string | undefined> = process.env): string {
+  const h = env.OLLAMA_HOST?.trim().replace(/\/+$/, "");
+  if (!h) return DEFAULT_LOCAL_HOST;
+  return /^https?:\/\//.test(h) ? h : `http://${h}`;
+}
 
 export interface UsageMetrics {
   request_count?: number;
@@ -97,6 +105,89 @@ export async function fetchOllamaUsage(
 export function apiKeyFromEnv(env: Record<string, string | undefined> = process.env): string | undefined {
   const key = env.OLLAMA_API_KEY?.trim();
   return key ? key : undefined;
+}
+
+// --- local gateway (no API key: the daemon forwards its signed-in session) ---
+
+/**
+ * `GET http://127.0.0.1:11434/api/usage?range=...&group_by=model` works
+ * WITHOUT a bearer key (verified on daemon 0.40.25) and returns the same
+ * envelope as ollama.com - but on this daemon the groups carry only
+ * `{model, request_count}`: no usage_usd, no tokens. So the gateway is the
+ * source for ACTIVITY and ALLOWANCE, while price derivation needs either a
+ * daemon that relays usage_usd/tokens or the API-key path below.
+ */
+export async function fetchLocalUsage(range: "24h" | "7d" | "30d", host = DEFAULT_LOCAL_HOST, timeoutMs = 5000): Promise<UsageResponse> {
+  const res = await fetch(`${host}/api/usage?range=${range}&group_by=model`, {
+    headers: { accept: "application/json" },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`local usage api ${res.status}`);
+  const body = (await res.json()) as UsageResponse;
+  if (!body || typeof body !== "object" || !body.totals || !Array.isArray(body.buckets)) {
+    throw new Error("local usage api: unexpected shape");
+  }
+  return body;
+}
+
+/** Both response shapes: the daemon's {included,purchased} and the documented {balance_usd,allowance_usd,period}. */
+export interface BalanceInfo {
+  included?: {
+    session?: { remaining_percent?: number; resets_at?: string };
+    weekly?: { remaining_percent?: number; resets_at?: string };
+  };
+  purchased?: { balance_usd?: number };
+  balance_usd?: number;
+  allowance_usd?: number;
+  period?: string;
+}
+
+export async function fetchLocalBalance(host = DEFAULT_LOCAL_HOST, timeoutMs = 5000): Promise<BalanceInfo> {
+  const res = await fetch(`${host}/api/balance`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(`local balance api ${res.status}`);
+  return (await res.json()) as BalanceInfo;
+}
+
+/** Usage metrics are "usable" for price derivation only when they carry dollars AND tokens. */
+export function hasUsableMetrics(usage: UsageResponse | undefined): boolean {
+  return (usage?.totals.groups ?? []).some(
+    (g) => (g.usage_usd ?? 0) > 0 && (g.input_tokens ?? 0) > 0,
+  );
+}
+
+function shortUtc(s: string | undefined): string {
+  if (!s) return "";
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}):(\d{2})/.exec(s);
+  return m ? `${m[1]}Z` : s;
+}
+
+/** "session 80.5% left (resets ...), weekly 74.2% left, purchased balance $0.00" */
+export function formatBalance(b: BalanceInfo | undefined): string | undefined {
+  if (!b) return undefined;
+  const parts: string[] = [];
+  const sess = b.included?.session;
+  const week = b.included?.weekly;
+  if (typeof sess?.remaining_percent === "number") {
+    parts.push(`session ${sess.remaining_percent.toFixed(1)}% left${sess.resets_at ? ` (resets ${shortUtc(sess.resets_at)})` : ""}`);
+  }
+  if (typeof week?.remaining_percent === "number") {
+    parts.push(`weekly ${week.remaining_percent.toFixed(1)}% left${week.resets_at ? ` (resets ${shortUtc(week.resets_at)})` : ""}`);
+  }
+  if (typeof b.purchased?.balance_usd === "number") parts.push(`purchased balance $${b.purchased.balance_usd.toFixed(2)}`);
+  if (typeof b.balance_usd === "number") parts.push(`balance $${b.balance_usd.toFixed(2)}`);
+  if (typeof b.allowance_usd === "number") parts.push(`allowance $${b.allowance_usd.toFixed(2)}${b.period ? ` ${b.period}` : ""}`);
+  return parts.length ? parts.join(", ") : undefined;
+}
+
+/** "mimo-v2.6-flash 1055, clef-2:35b-a3b 227, ... +2 more (total 1677 requests, 24h)" */
+export function summarizeCounts(usage: UsageResponse | undefined, limit = 6): string | undefined {
+  const groups = usage?.totals.groups;
+  if (!groups?.length) return undefined;
+  const sorted = [...groups].sort((a, b) => (b.request_count ?? 0) - (a.request_count ?? 0));
+  const top = sorted.slice(0, limit).map((g) => `${g.model} ${g.request_count ?? 0}`);
+  const extra = sorted.length > limit ? ` +${sorted.length - limit} more` : "";
+  const total = typeof usage?.totals.request_count === "number" ? ` (total ${usage.totals.request_count} requests, ${usage.range})` : "";
+  return `${top.join(", ")}${extra}${total}`;
 }
 
 // --- pure math ---------------------------------------------------------------
@@ -232,6 +323,8 @@ export interface SpendRow {
 export interface SpendReport {
   rows: SpendRow[];
   source: string;
+  /** Keyless context from the local gateway: activity counts + allowance. */
+  context?: string[];
 }
 
 export interface SpendOptions {
@@ -304,31 +397,102 @@ export function computeSpendDrift(
 }
 
 /**
- * Best-effort: fetch (24h + 30d, in parallel, one may fail), analyze, and
- * NEVER throw - an absent key or a failed call degrades to a note in `source`,
- * leaving the list-price alarm untouched.
+ * Layered source selection (never throws):
+ *   1. local gateway, no key needed - context (activity + allowance) always,
+ *      derivation too IF it relays usage_usd/tokens;
+ *   2. ollama.com/api/usage with OLLAMA_API_KEY - derivation when the gateway
+ *      only reports request counts (the case on daemon 0.40.25);
+ *   3. neither -> rows stay empty and `source` says why. The list-price
+ *      alarm (feedback/pricing.ts) is unaffected either way.
+ */
+export interface BuildSpendInput {
+  roles: RolesFile;
+  local?: { u24?: UsageResponse; u30?: UsageResponse; balance?: BalanceInfo; error?: string };
+  remote?: { u24?: UsageResponse; u30?: UsageResponse; error?: string };
+  hasApiKey?: boolean;
+  spend?: SpendOptions;
+}
+
+export function buildSpendReport(input: BuildSpendInput): SpendReport {
+  const { roles, local, remote, spend } = input;
+  const context: string[] = [];
+
+  if (local?.error) context.push(`local gateway: ${local.error}`);
+  const counts = summarizeCounts(local?.u24) ?? summarizeCounts(local?.u30);
+  if (counts) context.push(`activity by model: ${counts}`);
+  const balance = formatBalance(local?.balance);
+  if (balance) context.push(`allowance: ${balance}`);
+
+  const localRich = hasUsableMetrics(local?.u24) || hasUsableMetrics(local?.u30);
+  const remoteRich = hasUsableMetrics(remote?.u24) || hasUsableMetrics(remote?.u30);
+
+  if (localRich) {
+    return { rows: computeSpendDrift(roles, local?.u24, local?.u30, spend), source: "local gateway (relays usage_usd + tokens, no API key needed)", context };
+  }
+  if (remoteRich) {
+    const notes: string[] = ["ollama.com/api/usage with OLLAMA_API_KEY (gateway reports request counts only)"];
+    if (!remote?.u24) notes.push("24h range failed, on-peak path skipped");
+    if (!remote?.u30) notes.push("30d range failed, band path skipped");
+    return { rows: computeSpendDrift(roles, remote?.u24, remote?.u30, spend), source: notes.join("; "), context };
+  }
+
+  let source: string;
+  if (remote?.error) source = `price derivation unavailable: ${remote.error}`;
+  else if (input.hasApiKey) source = "price derivation unavailable (no usage_usd/tokens in either source)";
+  else if (local && (local.u24 || local.u30))
+    source =
+      "price derivation skipped: the gateway reports request counts only (no usage_usd/tokens) - set OLLAMA_API_KEY for dollar-level checks";
+  else source = "skipped (local gateway unreachable and no OLLAMA_API_KEY)";
+  return { rows: [], source, context };
+}
+
+/**
+ * Best-effort entry point: query the local gateway first (keyless), fall back
+ * to ollama.com only when a key exists AND the gateway cannot derive prices.
+ * Never throws - a failed call degrades to a note in `source`/`context`.
  */
 export async function loadSpendReport(
   roles: RolesFile,
-  opts: { apiKey?: string; timeoutMs?: number; env?: Record<string, string | undefined>; spend?: SpendOptions } = {},
+  opts: {
+    apiKey?: string;
+    timeoutMs?: number;
+    env?: Record<string, string | undefined>;
+    localHost?: string;
+    spend?: SpendOptions;
+  } = {},
 ): Promise<SpendReport> {
-  const apiKey = opts.apiKey ?? apiKeyFromEnv(opts.env);
-  if (!apiKey) return { rows: [], source: "skipped (set OLLAMA_API_KEY to enable the spend cross-check)" };
-
   const timeoutMs = opts.timeoutMs ?? 5000;
-  const [r24, r30] = await Promise.allSettled([fetchOllamaUsage(apiKey, "24h", timeoutMs), fetchOllamaUsage(apiKey, "30d", timeoutMs)]);
-  const u24 = r24.status === "fulfilled" ? r24.value : undefined;
-  const u30 = r30.status === "fulfilled" ? r30.value : undefined;
-  if (!u24 && !u30) {
-    const why = r24.status === "rejected" ? r24.reason : r30.status === "rejected" ? r30.reason : "no data";
-    return { rows: [], source: `ollama.com/api/usage unavailable: ${(why as Error)?.message ?? why}` };
-  }
-  const rows = computeSpendDrift(roles, u24, u30, opts.spend);
-  const notes: string[] = [];
-  if (!u24) notes.push("24h range failed (on-peak path skipped)");
-  if (!u30) notes.push("30d range failed (band path skipped)");
-  return {
-    rows,
-    source: `ollama.com/api/usage (${u24 ? "24h on-peak" : "24h n/a"} + ${u30 ? "30d band" : "30d n/a"}${notes.length ? "; " + notes.join("; ") : ""})`,
+  const apiKey = opts.apiKey ?? apiKeyFromEnv(opts.env);
+  const host = opts.localHost ?? localHost(opts.env);
+
+  const [r24, r30, rb] = await Promise.allSettled([
+    fetchLocalUsage("24h", host, timeoutMs),
+    fetchLocalUsage("30d", host, timeoutMs),
+    fetchLocalBalance(host, timeoutMs),
+  ]);
+  const local = {
+    u24: r24.status === "fulfilled" ? r24.value : undefined,
+    u30: r30.status === "fulfilled" ? r30.value : undefined,
+    balance: rb.status === "fulfilled" ? rb.value : undefined,
+    error: r24.status === "rejected" ? String((r24.reason as Error)?.message ?? r24.reason) : undefined,
   };
+
+  let remote: BuildSpendInput["remote"];
+  const localRich = hasUsableMetrics(local.u24) || hasUsableMetrics(local.u30);
+  if (apiKey && !localRich) {
+    const [q24, q30] = await Promise.allSettled([
+      fetchOllamaUsage(apiKey, "24h", timeoutMs),
+      fetchOllamaUsage(apiKey, "30d", timeoutMs),
+    ]);
+    remote = {
+      u24: q24.status === "fulfilled" ? q24.value : undefined,
+      u30: q30.status === "fulfilled" ? q30.value : undefined,
+      error:
+        q24.status === "rejected" && q30.status === "rejected"
+          ? `ollama.com/api/usage: ${String((q24.reason as Error)?.message ?? q24.reason)}`
+          : undefined,
+    };
+  }
+
+  return buildSpendReport({ roles, local, remote, hasApiKey: !!apiKey, spend: opts.spend });
 }

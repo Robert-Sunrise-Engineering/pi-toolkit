@@ -53,6 +53,8 @@ export interface DriftReport {
    */
   spendRows?: Array<{ model: string; status: "ok" | "SPEND DRIFT" | "insufficient"; path?: string; detail?: string }>;
   spendSource?: string;
+  /** Keyless context lines (local gateway): activity counts + allowance. */
+  spendContext?: string[];
 }
 
 function splitRef(ref: string): { provider: string; id: string } {
@@ -79,6 +81,7 @@ export interface DriftOptions {
   /** Spend cross-check result (from feedback/spend.ts); shown as its own section. */
   spendRows?: DriftReport["spendRows"];
   spendSource?: string;
+  spendContext?: string[];
 }
 
 /** Compare roles.json bindings + snapshot against the live catalog. */
@@ -174,6 +177,7 @@ export function computeDrift(roles: RolesFile, live: LiveEntry[], opts: DriftOpt
     ...(opts.priceSource ? { priceSource: opts.priceSource } : {}),
     ...(opts.spendRows && opts.spendRows.length ? { spendRows: opts.spendRows } : {}),
     ...(opts.spendSource ? { spendSource: opts.spendSource } : {}),
+    ...(opts.spendContext && opts.spendContext.length ? { spendContext: opts.spendContext } : {}),
   };
 }
 
@@ -195,7 +199,8 @@ export function formatDrift(report: DriftReport): string {
     ...(report.spendSource
       ? [
           "",
-          `spend cross-check (what we were actually charged, not list price): ${report.spendSource}`,
+          `spend cross-check: ${report.spendSource}`,
+          ...(report.spendContext ?? []).map((l) => `  ${l}`),
           ...(report.spendRows ?? []).map((r) => `  ${r.model.padEnd(28)} ${r.status}${r.path ? ` [${r.path}]` : ""}${r.detail ? `  ${r.detail}` : ""}`),
         ]
       : []),
