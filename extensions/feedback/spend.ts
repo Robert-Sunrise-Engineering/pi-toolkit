@@ -34,6 +34,7 @@
 
 import { isOffPeak, DEFAULT_OFFPEAK, type OffPeak } from "../router/roles.ts";
 import type { RolesFile } from "../router/roles.ts";
+import type { QuotaSnapshot } from "./quota.ts";
 
 export const USAGE_URL = "https://ollama.com/api/usage";
 export const DEFAULT_LOCAL_HOST = "http://127.0.0.1:11434";
@@ -325,6 +326,8 @@ export interface SpendReport {
   source: string;
   /** Keyless context from the local gateway: activity counts + allowance. */
   context?: string[];
+  /** Raw gateway balance/usage sample for quota history (feedback/quota.ts). */
+  snapshot?: QuotaSnapshot;
 }
 
 export interface SpendOptions {
@@ -411,10 +414,12 @@ export interface BuildSpendInput {
   remote?: { u24?: UsageResponse; u30?: UsageResponse; error?: string };
   hasApiKey?: boolean;
   spend?: SpendOptions;
+  snapshot?: QuotaSnapshot;
 }
 
 export function buildSpendReport(input: BuildSpendInput): SpendReport {
   const { roles, local, remote, spend } = input;
+  const carry = input.snapshot ? { snapshot: input.snapshot } : {};
   const context: string[] = [];
 
   if (local?.error) context.push(`local gateway: ${local.error}`);
@@ -427,13 +432,13 @@ export function buildSpendReport(input: BuildSpendInput): SpendReport {
   const remoteRich = hasUsableMetrics(remote?.u24) || hasUsableMetrics(remote?.u30);
 
   if (localRich) {
-    return { rows: computeSpendDrift(roles, local?.u24, local?.u30, spend), source: "local gateway (relays usage_usd + tokens, no API key needed)", context };
+    return { rows: computeSpendDrift(roles, local?.u24, local?.u30, spend), source: "local gateway (relays usage_usd + tokens, no API key needed)", context, ...carry };
   }
   if (remoteRich) {
     const notes: string[] = ["ollama.com/api/usage with OLLAMA_API_KEY (gateway reports request counts only)"];
     if (!remote?.u24) notes.push("24h range failed, on-peak path skipped");
     if (!remote?.u30) notes.push("30d range failed, band path skipped");
-    return { rows: computeSpendDrift(roles, remote?.u24, remote?.u30, spend), source: notes.join("; "), context };
+    return { rows: computeSpendDrift(roles, remote?.u24, remote?.u30, spend), source: notes.join("; "), context, ...carry };
   }
 
   let source: string;
@@ -443,7 +448,7 @@ export function buildSpendReport(input: BuildSpendInput): SpendReport {
     source =
       "price derivation skipped: the gateway reports request counts only (no usage_usd/tokens) - set OLLAMA_API_KEY for dollar-level checks";
   else source = "skipped (local gateway unreachable and no OLLAMA_API_KEY)";
-  return { rows: [], source, context };
+  return { rows: [], source, context, ...carry };
 }
 
 /**
@@ -458,6 +463,7 @@ export async function loadSpendReport(
     timeoutMs?: number;
     env?: Record<string, string | undefined>;
     localHost?: string;
+    sessionId?: string;
     spend?: SpendOptions;
   } = {},
 ): Promise<SpendReport> {
@@ -477,6 +483,20 @@ export async function loadSpendReport(
     error: r24.status === "rejected" ? String((r24.reason as Error)?.message ?? r24.reason) : undefined,
   };
 
+  // Raw balance+usage sample for quota history (PLAN.md §5.9) - recorded by
+  // callers via feedback/quota.ts, never inside this pure-ish fetch path.
+  const snapshot: QuotaSnapshot | undefined = local.balance
+    ? {
+        ts: new Date().toISOString(),
+        sessionId: opts.sessionId,
+        session: local.balance.included?.session,
+        weekly: local.balance.included?.weekly,
+        purchasedUsd: local.balance.purchased?.balance_usd ?? local.balance.balance_usd,
+        requests24h: local.u24?.totals.request_count,
+        source: host,
+      }
+    : undefined;
+
   let remote: BuildSpendInput["remote"];
   const localRich = hasUsableMetrics(local.u24) || hasUsableMetrics(local.u30);
   if (apiKey && !localRich) {
@@ -494,5 +514,5 @@ export async function loadSpendReport(
     };
   }
 
-  return buildSpendReport({ roles, local, remote, hasApiKey: !!apiKey, spend: opts.spend });
+  return buildSpendReport({ roles, local, remote, hasApiKey: !!apiKey, spend: opts.spend, snapshot });
 }

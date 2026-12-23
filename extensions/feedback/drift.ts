@@ -119,7 +119,7 @@ export function computeDrift(roles: RolesFile, live: LiveEntry[], opts: DriftOpt
             role: roleName,
             model: ref,
             status: "PRICE CHANGED",
-            detail: `${MONEY(snap.input)} -> ${MONEY(published.input)} per 1M input (${opts.priceSource ?? "published price"}; cost model in the ledger is now wrong)`,
+            detail: `${MONEY(snap.input)} -> ${MONEY(published.input)} per 1M input (${opts.priceSource ?? "published price"}; value model in the ledger/suite is now wrong)`,
           });
           continue;
         }
@@ -141,7 +141,7 @@ export function computeDrift(roles: RolesFile, live: LiveEntry[], opts: DriftOpt
               role: roleName,
               model: ref,
               status: "PRICE CHANGED",
-              detail: `${MONEY(snap.input)} -> ${MONEY(found.input)} per 1M input (model registry; cost model in the ledger is now wrong)`,
+              detail: `${MONEY(snap.input)} -> ${MONEY(found.input)} per 1M input (model registry; value model in the ledger/suite is now wrong)`,
             });
             continue;
           }

@@ -7,8 +7,11 @@
  *                        with selection-bias caveats; auto-tightening is
  *                        session-scoped and permanent changes are proposed
  *                        as a diff for /policy review (§11 Q10).
- *   /suite status        drift report: role bindings vs live catalog.
- *   session_start        best-effort drift check; writes the report file.
+ *   /suite status        drift report: role bindings vs live catalog + quota
+ *                        burn/projection (PLAN.md §5.9).
+ *   session_start        best-effort drift check; writes the report file,
+ *                        records a quota snapshot, warns when quota is
+ *                        projected to run out before its reset.
  */
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -22,6 +25,7 @@ import { computeCalibration, type CalibrationReport } from "./calibration.ts";
 import { computeDrift, formatDrift, type DriftReport, type LiveEntry } from "./drift.ts";
 import { loadLivePrices } from "./pricing.ts";
 import { loadSpendReport } from "./spend.ts";
+import { computeQuotaReport, readQuotaHistory, trackQuota } from "./quota.ts";
 
 function safe<T>(fn: () => T, fallback: T): T {
   try {
@@ -98,6 +102,12 @@ async function runDrift(ctx: ExtensionContext, priceTimeoutMs = 5000): Promise<D
   // allowance), ollama.com only if a key exists and the gateway is thin.
   // Never allowed to fail the drift check.
   const spend = await loadSpendReport(roles, { timeoutMs: priceTimeoutMs });
+  // Quota history (PLAN.md §5.9): record the gateway sample and append the
+  // burn/projection trend lines ("session burn: -1.2 pp/h ... <- RISK").
+  if (spend.snapshot) {
+    const tracked = trackQuota(spend.snapshot);
+    spend.context = [...(spend.context ?? []), ...tracked.lines];
+  }
   const report = computeDrift(roles, live, {
     livePrices: prices.prices,
     priceSource: prices.source,
@@ -123,7 +133,7 @@ function formatCalibration(r: CalibrationReport): string {
     r.confidenceSeparation
       ? `confidence separation: correct=${r.confidenceSeparation.correctMean.toFixed(3)} (n=${r.confidenceSeparation.labeledCorrect}), false=${r.confidenceSeparation.falseMean?.toFixed(3) ?? "n/a"} (n=${r.confidenceSeparation.labeledFalse})`
       : `confidence separation: no labeled data yet`,
-    `judge latency: p50=${r.judgeLatency?.p50 ?? 0}ms p95=${r.judgeLatency?.p95 ?? 0}ms (n=${r.judgeLatency?.n ?? 0})  cost=$${r.judgeCostUsd.toFixed(4)}`,
+    `judge latency: p50=${r.judgeLatency?.p50 ?? 0}ms p95=${r.judgeLatency?.p95 ?? 0}ms (n=${r.judgeLatency?.n ?? 0})  value=$${r.judgeCostUsd.toFixed(4)} (list-price equiv., not cash)`,
     "",
     "caveats:",
     ...r.caveats.map((c) => `  - ${c}`),
@@ -189,6 +199,14 @@ export default function (pi: ExtensionAPI) {
             .filter((r) => r.status !== "ok")
             .map((r) => `  ${r.role}: ${r.model} -> ${r.status}${r.detail ? ` (${r.detail})` : ""}`)
             .join("\n")}\nReview with /suite status - nothing is swapped automatically.`,
+          "warning",
+        );
+      }
+      // Quota can stop work before any model drift does (PLAN.md §5.9).
+      const quota = computeQuotaReport(readQuotaHistory());
+      if (quota.risk) {
+        ctx.ui.notify(
+          `quota at risk:\n${quota.risk}\nWait for the reset or cut back on heavy workloads (suite runs, long sessions).`,
           "warning",
         );
       }

@@ -11,3 +11,4 @@ import "./roles.test.ts";
 import "./feedback.test.ts";
 import "./pricing.test.ts";
 import "./spend.test.ts";
+import "./quota.test.ts";

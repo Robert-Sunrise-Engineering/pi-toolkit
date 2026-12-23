@@ -976,6 +976,35 @@ thresholds, then enforce. It also gives a zero-risk way to evaluate `clef` vs `c
 
 ---
 
+### 5.9 Cost vocabulary: value vs quota vs cash
+
+The user's Ollama plan is a grandfathered **allowance** (session + weekly reset windows), not
+per-token cash: `purchased.balance_usd` is $0 while the included allowance lasts. Three
+quantities must never be conflated:
+
+| Word | Definition | Where it lives |
+|---|---|---|
+| **value** | list-price equivalent USD = catalog price × tokens × off-peak multiplier. Plan-independent: the unit for H1/H2/H6 comparisons, judge budgeting, and suite scoring. Historically called "cost" in this document and in the ledger field `costUsd`. | `roles.json` catalog; ledger `costUsd` (documented as value); suite result field `valueUsd` + `basis` |
+| **quota** | `included.{session,weekly}.remaining_percent` - the scarce resource, keyless from the local gateway (`GET /api/balance`). Burn rate = OLS slope over the **current reset window only** (grouped by `resets_at`, so a refill can never read as negative burn); **RISK** when projected time-to-zero < time-to-reset. | `extensions/feedback/quota.ts`; history at `~/.pi/agent/pi-toolkit/balance-history.jsonl` (recorded on `session_start` and every drift run) |
+| **cash** | money actually paid: `purchased.balance_usd` (0 today); becomes real only after the allowance runs out. | gateway `/api/balance` |
+
+**Metering observation (2026-12-23, keyless samples):** burn is NOT per-request - +18 requests
+cost −0.17pp while +8 other requests cost −1.06pp - so it tracks token/value weight. "Value" is
+therefore the right quota proxy; gateway request counts are not. `valueUsd` is what an
+allowance plan is denominated in, which is why the cost feature survives the plan change.
+
+**Open empirical questions (data now collected by `quota.ts`):**
+- **H6a** - does the grandfathered plan meter off-peak at ×0.5? If not, off-peak routing saves
+  list value but not quota and H6's conclusion inverts for this account. Test: burn (pp/h) in
+  on-peak vs off-peak hours from `balance-history.jsonl` joined with the gateway's hourly buckets.
+- **H6b** - value-per-percent (plan size in list USD per 1% of quota) from `usage_usd` vs drawdown;
+  needs `OLLAMA_API_KEY`, then every report can speak in "% of quota".
+- **Plan-terms drift** - the allowance shape (daily reset 01:00Z, weekly window, % curve) is itself
+  a price. A cadence/curve change in the history is the real PRICE CHANGED for this account;
+  neither the pricing table nor `usage_usd` can see it.
+
+---
+
 ## 6. Data formats — summary
 
 | File | Location | Version-controlled | Purpose |
@@ -985,6 +1014,7 @@ thresholds, then enforce. It also gives a zero-risk way to evaluate `clef` vs `c
 | `roles.json` | repo `config/` | ✅ | role → model bindings, incl. judge provider/id + fallbacks |
 | `models.json` | repo `config/` → merged into `~/.pi/agent/models.json` | ✅ | decision-model declarations (classifier) |
 | `policy-ledger.jsonl` | `~/.pi/agent/` | ❌ (append-only log, redacted) | decision history |
+| `balance-history.jsonl` | `~/.pi/agent/pi-toolkit/` | ❌ (keyless gateway snapshots) | quota burn rate + reset projection (§5.9) |
 | `suite/results/*.json` | repo | ✅ | benchmark results over time |
 
 **Naming caution:** do not create `~/.pi/agent/trust.json` — reserved by pi for project trust.

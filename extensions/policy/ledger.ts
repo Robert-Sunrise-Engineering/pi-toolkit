@@ -7,9 +7,12 @@
  * survives session rotation. Redaction is mandatory before BOTH writes.
  *
  * The ledger is append-only; outcomes are separate entries joined by
- * decisionId/toolCallId. Cost accounting applies the off-peak multiplier -
+ * decisionId/toolCallId. "Value" accounting applies the off-peak multiplier -
  * pi itself charges catalog (on-peak) price, so without this off-peak
- * comparisons (H6) would be wrong.
+ * comparisons (H6) would be wrong. NOTE (PLAN.md §5.9): `costUsd` here is
+ * VALUE (list-price equivalent), not cash - an allowance plan is metered in
+ * this unit; actual out-of-pocket cash is `purchased.balance_usd` from the
+ * gateway (tracked separately in feedback/quota.ts).
  *
  * No pi imports: the sink is structural so tests and the suite harness can
  * drive it standalone.
@@ -53,6 +56,7 @@ export interface DecisionRecord {
   auditSample?: boolean;
   humanDecision?: "allow" | "deny";
   latencyMs?: number;
+  /** VALUE in list-price USD (not cash - see header note on §5.9). */
   costUsd?: number;
   /** Judge answers were served from the short-TTL verdict cache. */
   cached?: boolean;

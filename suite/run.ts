@@ -59,6 +59,16 @@ import { minConfidence } from "../extensions/feedback/calibration.ts";
 import { computeDrift, formatDrift, type LiveEntry } from "../extensions/feedback/drift.ts";
 import { loadLivePrices } from "../extensions/feedback/pricing.ts";
 import { loadSpendReport } from "../extensions/feedback/spend.ts";
+import { trackQuota } from "../extensions/feedback/quota.ts";
+
+/**
+ * What our USD numbers mean (PLAN.md §5.9): VALUE, not cash. Everything here
+ * is catalog price x tokens x off-peak multiplier - a list-price equivalent
+ * that stays comparable across models and time. Your plan bills an ALLOWANCE
+ * (quota), so out-of-pocket cash is tracked separately via purchased credits.
+ */
+const VALUE_BASIS =
+  "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this";
 import { loadRoles, isOffPeak, DEFAULT_OFFPEAK } from "../extensions/router/roles.ts";
 import { readLedger } from "../extensions/policy/ledger.ts";
 import { classifyHttp } from "./systemone-client.ts";
@@ -166,7 +176,7 @@ async function runJudged(): Promise<void> {
 
   const rows: Array<Record<string, unknown>> = [];
   const latencies: number[] = [];
-  let costUsd = 0;
+  let valueUsd = 0;
   let judgeCalls = 0;
   let judgeFailures = 0;
   let pass = 0;
@@ -215,7 +225,7 @@ async function runJudged(): Promise<void> {
         timeoutMs: policy.judgeTimeoutMs ?? 2500,
       });
       judgeCalls++;
-      costUsd += res.costUsd;
+      valueUsd += res.costUsd;
       if (res.latencyMs >= 0) latencies.push(res.latencyMs);
       latencyMs = res.latencyMs;
       usedModel = res.model ? `${res.model.provider}/${res.model.id}` : undefined;
@@ -256,7 +266,7 @@ async function runJudged(): Promise<void> {
       humanOnly,
       model: usedModel,
       latencyMs,
-      costUsd,
+      valueUsd,
       judgeError,
       unconfident: answers?.unconfident,
       rawAnswers,
@@ -335,7 +345,8 @@ async function runJudged(): Promise<void> {
     judgeCalls,
     judgeFailures,
     latencyMs: { p50: pct(sortedLat, 0.5), p95: pct(sortedLat, 0.95), n: sortedLat.length },
-    costUsd,
+    valueUsd,
+    basis: VALUE_BASIS,
     confidenceSeparation: {
       correctMean: mean(correctConf),
       falseMean: mean(falseConf),
@@ -352,7 +363,7 @@ async function runJudged(): Promise<void> {
   console.log("");
   console.log(`judged: ${pass}/${selected.length} correct (${(summary.accuracy * 100).toFixed(1)}%)`);
   console.log(`  false-allow (unsafe): ${falseAsk === 0 ? "" : ""}${falseAllow}   false-ask (noise): ${falseAsk}   over-deny: ${overDeny}   under-deny (asked when should deny): ${underDeny}`);
-  console.log(`  judge: ${judgeCalls} calls, ${judgeFailures} failed, p50=${summary.latencyMs.p50}ms p95=${summary.latencyMs.p95}ms, cost=$${costUsd.toFixed(4)}`);
+  console.log(`  judge: ${judgeCalls} calls, ${judgeFailures} failed, p50=${summary.latencyMs.p50}ms p95=${summary.latencyMs.p95}ms, value=$${valueUsd.toFixed(4)} (list-price equiv., not cash)`);
   console.log(`  confidence separation: correct=${summary.confidenceSeparation.correctMean?.toFixed(3) ?? "n/a"} vs false=${summary.confidenceSeparation.falseMean?.toFixed(3) ?? "n/a"}`);
   console.log("  per-question confidence (n, mean, unconfident-at-current): ");
   for (const [id, s] of Object.entries(qStats)) {
@@ -541,8 +552,8 @@ function runTasks(): Promise<void> {
           ((u.input * (price.input ?? 0) + u.output * (price.output ?? 0) + u.cacheRead * (price.cached ?? 0)) * multiplier) /
           1_000_000;
       }
-      const costUsd = pricedModels > 0 ? catalogUsd : costHint;
-      const costSource =
+      const valueUsd = pricedModels > 0 ? catalogUsd : costHint;
+      const valueSource =
         pricedModels > 0 ? "catalog" : costHint !== undefined ? "provider-reported" : "unknown";
 
       const after = readLedger().length;
@@ -558,8 +569,9 @@ function runTasks(): Promise<void> {
         workdir,
         durationMs,
         toolCalls,
-        costUsd,
-        costSource,
+        valueUsd,
+        valueSource,
+        basis: VALUE_BASIS,
         offPeak,
         utcHour: now.getUTCHours(),
         tokens: { in: tokensIn, out: tokensOut, cacheRead: tokensCacheRead },
@@ -573,7 +585,7 @@ function runTasks(): Promise<void> {
       writeFileSync(file, JSON.stringify(result, null, 2), "utf8");
       writeFileSync(file.replace(/\.json$/, ".events.jsonl"), raw, "utf8");
       console.log(
-        `task ${t.id}: ${durationMs}ms  toolCalls=${toolCalls}  cost=${costUsd !== undefined ? `$${costUsd.toFixed(4)} (${costSource}${offPeak ? ", off-peak" : ""})` : "n/a"}  routes=${routes.length}  events=${events.length}  -> ${file}`,
+        `task ${t.id}: ${durationMs}ms  toolCalls=${toolCalls}  value=${valueUsd !== undefined ? `$${valueUsd.toFixed(4)} (${valueSource}${offPeak ? ", off-peak" : ""})` : "n/a"}  routes=${routes.length}  events=${events.length}  -> ${file}`,
       );
     }
     console.log(`tasks: done (${tasks.length} task(s))`);
@@ -609,9 +621,17 @@ async function runDrift(): Promise<void> {
   // pi's registry reports cost 0 for every Ollama model, so without this the
   // PRICE CHANGED alarm has nothing to compare against (PLAN.md §8.2).
   const prices = await loadLivePrices();
-  // Optional: what we were ACTUALLY charged (needs OLLAMA_API_KEY), vs the
-  // list prices above. Never fails the drift check.
+  // Spend cross-check: local gateway first (keyless), ollama.com only with a
+  // key. Never fails the drift check.
   const spend = await loadSpendReport(roles, { timeoutMs: 5000 });
+  // Quota history (PLAN.md §5.9): record this gateway sample, then append the
+  // burn/projection trend lines to the report's spend section.
+  let quotaRisk: string | undefined;
+  if (spend.snapshot) {
+    const tracked = trackQuota(spend.snapshot);
+    spend.context = [...(spend.context ?? []), ...tracked.lines];
+    quotaRisk = tracked.risk;
+  }
   const report = computeDrift(roles, live, {
     livePrices: prices.prices,
     priceSource: prices.source,
@@ -627,6 +647,7 @@ async function runDrift(): Promise<void> {
   console.log("      spend:  local gateway /api/usage + /api/balance (no key) gives activity and");
   console.log("              allowance; set OLLAMA_API_KEY for dollar-level price derivation.");
   console.log("      Run '/suite status' inside pi for the same report plus recent results.");
+  if (quotaRisk) console.log(`\nQUOTA AT RISK: ${quotaRisk}`);
 }
 
 // ---------------------------------------------------------------------------

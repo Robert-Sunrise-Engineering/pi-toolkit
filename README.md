@@ -32,8 +32,8 @@ What exists today:
 - **Router** (`extensions/router/`) — virtual model `kit/auto`, role bindings in `config/roles.json`,
   on/off-peak model bindings, cache-preserving continuation/retry routing.
 - **Feedback** (`extensions/feedback/`) — `/calibration` (selection-bias aware), `/suite status`
-  drift report, session auto-tightening with permanent changes proposed as a diff, rule proposals
-  (never written to `policy.json` without approval). The **price-changed alarm** compares the
+  drift report **plus quota burn/projection**, session auto-tightening with permanent changes
+  proposed as a diff, rule proposals (never written to `policy.json` without approval). The **price-changed alarm** compares the
   `roles.json` snapshot against the published `https://ollama.com/pricing` table (cached 24h),
   because pi's registry reports cost 0 for every Ollama model and can never see a change. The
   **spend cross-check** reads the **local gateway with no API key** (`GET 127.0.0.1:11434/api/usage`
@@ -66,6 +66,11 @@ Inside pi: `/policy status`, `/policy why <cmd>`, `/policy posture audit|balance
 
 **Rollout:** keep the gate in `audit` posture for about a week, review the numbers with
 `/calibration`, then `/policy posture balanced` to start enforcing.
+
+- **Three currencies, never conflated (PLAN.md §5.9):** *value* = list-price equivalent
+  (`valueUsd`, what your allowance plan is metered in) · *quota* = allowance burn rate and
+  reset projection, tracked keylessly in `balance-history.jsonl` with a `RISK` warning when quota
+  would run out before its reset · *cash* = `purchased.balance_usd` ($0 today).
 
 ## Layout
 
