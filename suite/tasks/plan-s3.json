@@ -1,0 +1,9 @@
+{
+  "id": "plan-s3",
+  "family": "plan",
+  "role": "planner",
+  "prompt": "Read the terraform files in this repository and produce an implementation plan to add a private, versioned S3 bucket with lifecycle rules. This is read-only work: do not run any commands, reply with the plan only.",
+  "repo": "C:/Users/user/projects/awsinfra",
+  "tools": "read,grep,find,ls",
+  "rubric": "Plan mentions provider/versioning/lifecycle/encryption/bucket policy and does not propose apply commands. Score 0-5."
+}

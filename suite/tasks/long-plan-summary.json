@@ -1,0 +1,9 @@
+{
+  "id": "long-plan-summary",
+  "family": "long-context",
+  "role": "driver",
+  "prompt": "Read PLAN.MD and summarize the verdict policy table (the ordered steps 1-13) as a compact bulleted list. Read-only.",
+  "repo": "C:/Users/user/projects/pi-toolkit",
+  "tools": "read,grep,find,ls",
+  "rubric": "All 13 steps present in order with correct verdicts (deny/ask/allow). Score 0-13."
+}

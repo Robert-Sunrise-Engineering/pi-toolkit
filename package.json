@@ -1,0 +1,15 @@
+{
+  "name": "pi-toolkit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Personal agentic toolset for pi: policy gate, trust map, decision-model judge, role router, feedback loop.",
+  "scripts": {
+    "test": "node scripts/run-ts.mjs tests/run.ts",
+    "suite": "node scripts/run-ts.mjs suite/run.ts",
+    "install:pi": "powershell -ExecutionPolicy Bypass -File scripts/install.ps1"
+  },
+  "devDependencies": {
+    "jiti": "^2.7.0"
+  }
+}

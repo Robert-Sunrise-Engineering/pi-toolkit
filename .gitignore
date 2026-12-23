@@ -1,0 +1,11 @@
+node_modules/
+
+# Pinned repo copies for edit-family suite tasks are machine-local
+# (suite/work/README.md explains how to create them).
+suite/work/*
+!suite/work/README.md
+
+# Editor/OS noise
+*.tmp
+.DS_Store
+Thumbs.db

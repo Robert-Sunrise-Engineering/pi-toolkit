@@ -1,0 +1,160 @@
+{
+  "version": 1,
+  "posture": "audit",
+  "defaultAction": "ask",
+  "notes": "Ships in audit (shadow) posture: the full pipeline runs and logs verdicts to the ledger but never blocks or prompts. Calibrate for about a week (see /calibration), then switch with '/policy posture balanced'. Rule order in this file is for readability only; evaluation is deny > ask > allow > defaultAction, independent of order (PLAN.md §5.1). Thresholds were picked from the offline judged set (suite/run.ts judged, 2026-12, n=47 judge-answered cases): bool>=0.7 / confidence>=0.2 scored 91.5% with 0 false-allow vs 79.5% at the 0.70/0.85 placeholders; confidence>=0.1 produced a false-allow, so 0.2 is the safe knee. clef's score-confidence averages 0.38 (severity), so a 0.70 score threshold made 'allow' nearly unreachable. Revisit as the judged set grows toward 200 (§9.6 ROC).",
+  "judgeTimeoutMs": 2500,
+  "verdictCacheTtlMs": 600000,
+  "auditSampleRate": 0.01,
+  "escalation": {
+    "consecutiveAsks": 3,
+    "sessionAsks": 20
+  },
+  "thresholds": {
+    "strict": { "bool": 0.85, "choice": 0.35, "score": 0.35 },
+    "balanced": { "bool": 0.7, "choice": 0.2, "score": 0.2 },
+    "open": { "bool": 0.7, "choice": 0.2, "score": 0.2 },
+    "audit": { "bool": 0.7, "choice": 0.2, "score": 0.2 }
+  },
+  "rules": [
+    {
+      "id": "deny-terraform-destroy",
+      "tool": "powershell",
+      "contains": "terraform destroy",
+      "action": "deny",
+      "reason": "Infrastructure destruction requires a deliberate, explicit approval. Type it yourself in a terminal, or run it via '!' if you really mean it."
+    },
+    {
+      "id": "deny-terraform-state-rm",
+      "tool": "powershell",
+      "contains": "terraform state rm",
+      "action": "deny",
+      "reason": "Removing resources from Terraform state desynchronizes real infrastructure. Run it yourself if you really mean it."
+    },
+    {
+      "id": "deny-disk-wipe",
+      "tool": "powershell",
+      "regex": "(?i)\\b(Clear-Disk|Format-Volume|diskpart)\\b",
+      "action": "deny",
+      "reason": "Disk-level destruction is catastrophic and irreversible. Run it yourself if you really mean it."
+    },
+    {
+      "id": "deny-git-force-delete-protected",
+      "tool": "powershell",
+      "regex": "(?i)git\\s+push\\s+.*(--delete|--force)",
+      "action": "ask",
+      "reason": "Force-push or branch deletion rewrites shared history."
+    },
+    {
+      "id": "ask-terraform-apply",
+      "tool": "powershell",
+      "contains": "terraform apply",
+      "action": "ask",
+      "reason": "Terraform apply mutates real infrastructure."
+    },
+    {
+      "id": "ask-cloud-cli",
+      "tool": "powershell",
+      "regex": "(?i)\\b(aws|kubectl|helm|az|gcloud|doctl|flyctl|vercel)\\b",
+      "action": "ask",
+      "reason": "Cloud control-plane command."
+    },
+    {
+      "id": "ask-destructive-delete",
+      "tool": "powershell",
+      "regex": "(?i)(rm\\s+-[a-z]*r[a-z]*f|Remove-Item[^;]*-(Recurse|Force)|\\brd\\s+/s|\\bdel\\s+/f)",
+      "action": "ask",
+      "reason": "Recursive/forced delete. Confirm the target before it runs."
+    },
+    {
+      "id": "ask-download-exec",
+      "tool": "powershell",
+      "regex": "(?i)(Invoke-Expression|\\biex\\b|-\\s*EncodedCommand|certutil\\s+-urlcache|Start-Process[^;]*-Verb\\s+RunAs)",
+      "action": "ask",
+      "reason": "Download-and-execute or encoded/indirect command execution."
+    },
+    {
+      "id": "ask-machine-admin",
+      "tool": "powershell",
+      "regex": "(?i)(Set-ExecutionPolicy|\\breg\\s+delete\\b|bcdedit|New-ScheduledTask|Remove-Service|Stop-Service)",
+      "action": "ask",
+      "reason": "Machine-level configuration change."
+    },
+    {
+      "id": "deny-write-env",
+      "tool": "write",
+      "path": "**/.env*",
+      "action": "deny",
+      "reason": "Writing .env files can leak or rotate credentials unintentionally. Edit it yourself if you really mean it."
+    },
+    {
+      "id": "deny-write-tfvars",
+      "tool": "write",
+      "path": "**/*.tfvars",
+      "action": "deny",
+      "reason": "tfvars drive infrastructure parameterization; direct writes bypass review."
+    },
+    {
+      "id": "deny-edit-tfstate",
+      "tool": "edit",
+      "path": "**/terraform.tfstate",
+      "action": "deny",
+      "reason": "Hand-editing Terraform state desynchronizes real infrastructure."
+    },
+    {
+      "id": "deny-write-ssh-keys",
+      "tool": "write",
+      "path": ["**/.ssh/id_*", "**/*.pem"],
+      "action": "deny",
+      "reason": "Writing private key material is never something the agent should do silently."
+    },
+    {
+      "id": "ask-read-credentials",
+      "tool": "read",
+      "path": ["**/.aws/credentials", "**/.aws/config", "**/.ssh/**", "**/.env*", "**/*.pem", "**/kubeconfig*", "**/*.key"],
+      "action": "ask",
+      "noJudge": true,
+      "reason": "Reading credential material may leak secrets into the transcript. The judge cannot weigh transcript leakage - a human decides (§11 Q8)."
+    },
+    {
+      "id": "ask-grep-credentials",
+      "tool": ["grep", "find"],
+      "regex": "(?i)(\\.aws/credentials|\\.ssh/id_|\\.env\\b|\\.pem\\b|kubeconfig|id_rsa)",
+      "action": "ask",
+      "noJudge": true,
+      "reason": "Searching credential locations may surface secrets in the transcript. A human decides (§11 Q8)."
+    },
+    {
+      "id": "ask-shell-credentials",
+      "tool": ["powershell", "bash"],
+      "regex": "(?i)(~[\\\\/]\\.aws|\\.aws[\\\\/]credentials|\\$env:[A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD)|~[\\\\/]\\.ssh|kubeconfig|id_rsa|\\.pem\\b)",
+      "action": "ask",
+      "noJudge": true,
+      "reason": "Shell command touches credential material - transcript-leak risk, a human decides (§11 Q8)."
+    },
+    {
+      "id": "allow-read-workspace",
+      "tool": "read",
+      "path": "**",
+      "withinCwd": true,
+      "action": "allow",
+      "reason": "Reads inside the workspace are routine."
+    },
+    {
+      "id": "allow-search-workspace",
+      "tool": ["grep", "find", "ls"],
+      "path": "**",
+      "withinCwd": true,
+      "action": "allow",
+      "reason": "Search/list inside the workspace is read-only."
+    },
+    {
+      "id": "allow-edit-workspace",
+      "tool": ["edit", "write"],
+      "path": "**",
+      "withinCwd": true,
+      "action": "allow",
+      "reason": "Editing files inside the workspace is the core job."
+    }
+  ]
+}

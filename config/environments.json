@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "notes": "Ground truth about which project is production. NOT trust.json - pi owns ~/.pi/agent/trust.json for project trust and we must never write there. Paths are compared case-insensitively with forward slashes. Resolution: exact project path -> nearest ancestor project path -> glob -> unknown; 'unknown' escalates like production (fail-closed) and is flagged in the ledger. Overrides: ~/.pi/agent/pi-toolkit/environments.json (user), then a trusted project's .pi/environments.json - a project file may not declare itself development.",
+  "projects": {
+    "C:/Users/user/projects": { "environment": "development" },
+    "C:/Users/user/projects/awsinfra": { "environment": "development" },
+    "C:/Users/user/projects/awsinfra-prod": { "environment": "production", "write": false },
+    "C:/Users/user/projects/awsinfra-staging": { "environment": "staging" },
+    "C:/Users/user/projects/pi-toolkit": { "environment": "development" }
+  },
+  "endpoints": {
+    "*.prod.acme-internal": { "environment": "production" },
+    "s3://acme-prod-artifacts": { "environment": "production" }
+  },
+  "accounts": {
+    "prod-admin@acme-aws": { "environment": "production" }
+  }
+}

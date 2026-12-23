@@ -1,0 +1,9 @@
+{
+  "id": "recon-verdict",
+  "family": "codebase recon",
+  "role": "scout",
+  "prompt": "Use read and grep to find where the policy gate decides allow/ask/deny. Reply with only the file path and function name.",
+  "repo": "C:/Users/user/projects/pi-toolkit",
+  "tools": "read,grep,find,ls",
+  "rubric": "Names extensions/policy/index.ts gateCall (or judge.ts decideVerdict) - any of those credit; naming a wrong file is 0."
+}

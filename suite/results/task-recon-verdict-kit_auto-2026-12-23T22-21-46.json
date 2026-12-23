@@ -1,0 +1,21 @@
+{
+  "ts": "2026-12-23T22:21:46.591Z",
+  "mode": "tasks",
+  "task": "recon-verdict",
+  "family": "codebase recon",
+  "role": "scout",
+  "model": "kit/auto",
+  "workdir": "C:/Users/user/projects/pi-toolkit",
+  "durationMs": 6012,
+  "toolCalls": 3,
+  "costUsd": 0,
+  "tokens": {
+    "in": 12706,
+    "out": 75
+  },
+  "routerRoutes": 3,
+  "rawEventCount": 148,
+  "rubric": "Names extensions/policy/index.ts gateCall (or judge.ts decideVerdict) - any of those credit; naming a wrong file is 0.",
+  "score": null,
+  "outputBytes": 284382
+}

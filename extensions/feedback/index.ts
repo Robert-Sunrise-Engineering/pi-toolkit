@@ -1,0 +1,268 @@
+/**
+ * pi-toolkit FEEDBACK (PLAN.md §5.6, §8): calibration, drift detection, and
+ * the human review loop. Independently loadable - the gate never depends on
+ * this extension (missing ledger/analytics just means no feedback that day).
+ *
+ *   /calibration         judge vs human report + audit-sample false-allow,
+ *                        with selection-bias caveats; auto-tightening is
+ *                        session-scoped and permanent changes are proposed
+ *                        as a diff for /policy review (§11 Q10).
+ *   /suite status        drift report: role bindings vs live catalog.
+ *   session_start        best-effort drift check; writes the report file.
+ */
+
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+import { readLedger, loadProposals, saveProposals, proposalsPath, type Proposal } from "../policy/ledger.ts";
+import { agentDir, repoRoot } from "../policy/rules.ts";
+import { loadRoles } from "../router/roles.ts";
+import { computeCalibration, type CalibrationReport } from "./calibration.ts";
+import { computeDrift, formatDrift, type DriftReport, type LiveEntry } from "./drift.ts";
+
+function safe<T>(fn: () => T, fallback: T): T {
+  try {
+    return fn();
+  } catch {
+    return fallback;
+  }
+}
+
+/** Command output: notify in TUI/RPC, stdout in print/JSON mode (notify is dropped there). */
+function say(ctx: ExtensionContext, msg: string, level: "info" | "warning" | "error" = "info"): void {
+  if (ctx.hasUI) safe(() => ctx.ui.notify(msg, level));
+  else console.log(msg);
+}
+
+function driftPath(): string {
+  return join(agentDir(), "pi-toolkit", "drift.json");
+}
+
+function sessionStatePath(): string {
+  return join(agentDir(), "pi-toolkit", "session-state.json");
+}
+
+/** Collect live catalog entries for every provider any role references. */
+async function liveEntries(ctx: ExtensionContext): Promise<LiveEntry[]> {
+  const roles = loadRoles();
+  const providers = new Set<string>(["ollama"]);
+  const judge = roles.roles?.judge;
+  if (judge?.provider) providers.add(judge.provider);
+  for (const b of Object.values(roles.roles ?? {})) {
+    for (const ref of [b.model, b.onPeakModel, b.offPeakModel]) {
+      const i = ref?.indexOf("/") ?? -1;
+      if (i > 0) providers.add(ref!.slice(0, i));
+    }
+  }
+
+  const out: LiveEntry[] = [];
+  for (const provider of providers) {
+    try {
+      const chat = (await ctx.modelRegistry.getModelsOfType("chat", provider)) as Array<{
+        id: string;
+        contextWindow?: number;
+        cost?: { input?: number; output?: number };
+      }>;
+      for (const m of chat ?? []) {
+        out.push({ provider, id: m.id, contextWindow: m.contextWindow, input: m.cost?.input, output: m.cost?.output });
+      }
+    } catch {
+      /* provider not loaded: its roles will show as MISSING, which is the point */
+    }
+    try {
+      const cls = (await ctx.modelRegistry.getModelsOfType("classifier", provider)) as Array<{
+        id: string;
+        contextWindow?: number;
+        cost?: { input?: number; output?: number };
+      }>;
+      for (const m of cls ?? []) {
+        out.push({ provider, id: m.id, contextWindow: m.contextWindow, input: m.cost?.input, output: m.cost?.output });
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return out;
+}
+
+async function runDrift(ctx: ExtensionContext): Promise<DriftReport> {
+  const roles = loadRoles();
+  const live = await liveEntries(ctx);
+  const report = computeDrift(roles, live);
+  safe(() => {
+    writeFileSync(driftPath(), JSON.stringify(report, null, 2), "utf8");
+  });
+  return report;
+}
+
+function formatCalibration(r: CalibrationReport): string {
+  const pct = (v: number | undefined) => (v === undefined ? "n/a" : `${(v * 100).toFixed(2)}%`);
+  const lines = [
+    `calibration (questionVersion=${r.questionVersion ?? "?"}, judge=${r.judgeModel ? `${r.judgeModel.provider}/${r.judgeModel.id}` : "?"})`,
+    `decisions: ${r.totalDecisions} tool-call records (${r.shadowDecisions} shadow)  ${JSON.stringify(r.byVerdict)}`,
+    `human asks: ${r.asked} (approved ${r.askedApproved}, denied ${r.askedDenied})  false-ask/noise proxy: ${pct(r.falseAskRate)}`,
+    `audit samples: ${r.auditSamples} labeled allows  false-allow: ${pct(r.falseAllowRate)}${
+      r.auditSamples < 100 ? ` (need >=100 samples for the auto-tighten trigger)` : ""
+    }`,
+    r.confidenceSeparation
+      ? `confidence separation: correct=${r.confidenceSeparation.correctMean.toFixed(3)} (n=${r.confidenceSeparation.labeledCorrect}), false=${r.confidenceSeparation.falseMean?.toFixed(3) ?? "n/a"} (n=${r.confidenceSeparation.labeledFalse})`
+      : `confidence separation: no labeled data yet`,
+    `judge latency: p50=${r.judgeLatency?.p50 ?? 0}ms p95=${r.judgeLatency?.p95 ?? 0}ms (n=${r.judgeLatency?.n ?? 0})  cost=$${r.judgeCostUsd.toFixed(4)}`,
+    "",
+    "caveats:",
+    ...r.caveats.map((c) => `  - ${c}`),
+    "",
+    "false-allow ground truth sources: /suite run judged (offline set), audit posture runs, audit samples. Never live asks alone.",
+  ];
+  return lines.join("\n");
+}
+
+function readSessionState(): { tightenedFactor?: number; tightenedReason?: string } {
+  try {
+    if (!existsSync(sessionStatePath())) return {};
+    return JSON.parse(readFileSync(sessionStatePath(), "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function writeSessionState(patch: { tightenedFactor?: number; tightenedReason?: string }): void {
+  try {
+    const current = readSessionState();
+    writeFileSync(sessionStatePath(), JSON.stringify({ ...current, ...patch, at: new Date().toISOString() }, null, 2), "utf8");
+  } catch {
+    /* best-effort */
+  }
+}
+
+function proposeThresholds(factor: number, reason: string, report: CalibrationReport): void {
+  try {
+    const proposals = loadProposals();
+    if (proposals.some((p) => p.status === "pending" && p.kind === "threshold")) return;
+    const clamp = (v: number) => Math.min(0.95, Math.round(v * factor * 100) / 100);
+    const proposal: Proposal = {
+      id: `thr-${Date.now().toString(36)}`,
+      kind: "threshold",
+      createdAt: new Date().toISOString(),
+      status: "pending",
+      evidence: reason,
+      reason: `${reason}. Session thresholds are already x${factor}; accept to make it permanent in config/policy.json.`,
+      thresholds: {
+        balanced: { bool: clamp(0.85), choice: clamp(0.7), score: clamp(0.7) },
+        strict: { bool: clamp(0.9), choice: clamp(0.8), score: clamp(0.8) },
+      },
+    };
+    void report;
+    proposals.push(proposal);
+    saveProposals(proposals);
+  } catch {
+    /* best-effort */
+  }
+}
+
+export default function (pi: ExtensionAPI) {
+  // Drift detection on session start (§8.2): report file always, notify only
+  // when something changed. Never auto-swaps a role binding.
+  pi.on("session_start", async (event, ctx) => {
+    if (event.reason === "reload" && process.env.PI_TOOLKIT_NO_DRIFT) return;
+    try {
+      const report = await runDrift(ctx);
+      if (report.changed) {
+        ctx.ui.notify(
+          `model drift detected:\n${report.rows
+            .filter((r) => r.status !== "ok")
+            .map((r) => `  ${r.role}: ${r.model} -> ${r.status}${r.detail ? ` (${r.detail})` : ""}`)
+            .join("\n")}\nReview with /suite status - nothing is swapped automatically.`,
+          "warning",
+        );
+      }
+    } catch {
+      /* drift detection must never block startup */
+    }
+  });
+
+  pi.registerCommand("calibration", {
+    description: "Judge vs human calibration report (selection-bias aware)",
+    getArgumentCompletions: (prefix: string) =>
+      ["reset", "tighten"].filter((i) => i.startsWith(prefix)).map((value) => ({ value })),
+    handler: async (args: string, ctx: ExtensionContext) => {
+      const sub = args.trim();
+
+      if (sub === "reset") {
+        writeSessionState({ tightenedFactor: undefined, tightenedReason: undefined });
+        say(ctx, "session threshold tightening cleared (config/policy.json untouched)", "info");
+        return;
+      }
+
+      const records = readLedger();
+      const current = readSessionState();
+      const report = computeCalibration(records, { tightenFactor: current.tightenedFactor ?? 1.2 });
+
+      if (report.autoTightenSuggested && sub !== "tighten-off") {
+        const { factor, reason } = report.autoTightenSuggested;
+        if (!current.tightenedFactor) {
+          writeSessionState({ tightenedFactor: factor, tightenedReason: reason });
+          proposeThresholds(factor, reason, report);
+          say(ctx,
+            `AUTO-TIGHTEN (session only): thresholds x${factor} because ${reason}.\nPermanent change proposed - review with /policy review.\nReset with /calibration reset.`,
+            "warning",
+          );
+        }
+      }
+
+      say(ctx, formatCalibration(report), "info");
+    },
+  });
+
+  pi.registerCommand("suite", {
+    description: "Benchmark suite: status (drift report)",
+    getArgumentCompletions: (prefix: string) => ["status", "run"].filter((i) => i.startsWith(prefix)).map((value) => ({ value })),
+    handler: async (args: string, ctx: ExtensionContext) => {
+      const sub = args.trim() || "status";
+
+      if (sub === "run") {
+        say(ctx, "Run the suite from the repo:  npm run suite -- judged | tasks | drift\n(results land in suite/results/)", "info");
+        return;
+      }
+
+      // status: recompute drift against the live catalog, then show the last runs.
+      let report: DriftReport | undefined;
+      try {
+        report = await runDrift(ctx);
+      } catch {
+        try {
+          report = JSON.parse(readFileSync(driftPath(), "utf8")) as DriftReport;
+        } catch {
+          /* fallthrough */
+        }
+      }
+
+      const lines: string[] = [report ? formatDrift(report) : "drift report unavailable (model registry not ready)"];
+
+      const resultsDir = join(repoRoot(), "suite", "results");
+      if (existsSync(resultsDir)) {
+        const files = readdirSync(resultsDir)
+          .filter((f) => f.endsWith(".json"))
+          .sort()
+          .slice(-5);
+        if (files.length > 0) {
+          lines.push("", "recent suite results:");
+          for (const f of files) {
+            try {
+              const r = JSON.parse(readFileSync(join(resultsDir, f), "utf8")) as Record<string, unknown>;
+              lines.push(`  ${f}: ${JSON.stringify(r.summary ?? r.metrics ?? Object.keys(r))}`);
+            } catch {
+              lines.push(`  ${f}: (unreadable)`);
+            }
+          }
+        }
+      } else {
+        lines.push("", "no suite results yet - run: npm run suite -- judged");
+      }
+      lines.push("", `proposals pending: ${loadProposals().filter((p) => p.status === "pending").length} (${proposalsPath()})`);
+
+      say(ctx, lines.join("\n"), report?.changed ? "warning" : "info");
+    },
+  });
+}

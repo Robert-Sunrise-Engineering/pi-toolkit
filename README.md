@@ -1,0 +1,69 @@
+# pi-toolkit
+
+A personal agentic toolset for [pi](https://github.com/badlogic/pi-coding-agent): turning pi into a
+world-class development, research, and agentic harness on Ollama Cloud.
+
+## Current state
+
+**Implemented — PLAN.md milestones M0–M6 are built, tested (119 unit tests) and installed** via
+`scripts/install.ps1` (junctions into `~/.pi/agent/extensions/`, decision models merged into
+`~/.pi/agent/models.json`). The gate currently runs in **`audit` (shadow) posture**: the full
+pipeline executes and every verdict is written to the ledger, but nothing blocks or prompts yet.
+See [`PLAN.md`](./PLAN.md) for architecture, specs, and the milestone list.
+
+What exists today:
+
+- **Goal:** replace Claude Code's auto mode, whose classifier is Anthropic-hosted and goes away
+  in February 2027.
+- **Key finding:** Ollama Cloud hosts Cloudflare's `clef` / `clef-2` native decision models at
+  `POST {host}/v1/systemone`, which is **protocol-identical** to pi's built-in `typesafe-system-one`
+  transport. The auto-mode replacement is a `models.json` entry, not a research project.
+  Cost: **$0.24 / 1M input tokens**, ~$0.00008 per safety check.
+- **Differentiator:** pi's decision models return a **confidence** value. Claude Code's classifier
+  does not. That enables fail-closed escalation, which is why this can be *stricter* than what
+  Claude Code was doing, not merely equivalent.
+- **Policy gate** (`extensions/policy/`) — rules → decision model → human, on pi's `tool_call` /
+  `user_bash` events; deny > ask > allow precedence, obfuscation and compound-command detection,
+  credential-path gating, short-TTL verdict cache, audit sampling, redacted ledger.
+- **Trust map** (`config/environments.json`) — project → environment ground truth (never
+  `trust.json`, which pi reserves). Unknown paths are treated as production.
+- **Judge** — `clef-2:cloud` on the local Ollama daemon, fallback `clef:cloud`, then ask the human;
+  model binding lives in `config/roles.json` (`roles.judge`), never hardcoded.
+- **Router** (`extensions/router/`) — virtual model `kit/auto`, role bindings in `config/roles.json`,
+  on/off-peak model bindings, cache-preserving continuation/retry routing.
+- **Feedback** (`extensions/feedback/`) — `/calibration` (selection-bias aware), `/suite status`
+  drift report, session auto-tightening with permanent changes proposed as a diff, rule proposals
+  (never written to `policy.json` without approval).
+- **Suite** (`suite/`) — offline judged set, benchmark tasks through the real pi harness, drift
+  check; results in `suite/results/` (version-controlled), with USD cost computed from the
+  `roles.json` catalog snapshot × the off-peak multiplier (pi reports $0 for Ollama models).
+
+## Usage
+
+```powershell
+npm test                    # unit tests
+npm run suite -- judged     # offline judged set: false-allow / false-ask / threshold ROC
+npm run suite -- tasks      # benchmark tasks through the real pi harness
+npm run suite -- drift      # role bindings vs the local daemon catalog
+scripts\install.ps1         # (re)link extensions + merge models.json into ~/.pi/agent
+```
+
+Inside pi: `/policy status`, `/policy why <cmd>`, `/policy posture audit|balanced|strict|open`,
+`/policy propose`, `/policy review`, `/calibration`, `/suite status`.
+
+**Rollout:** keep the gate in `audit` posture for about a week, review the numbers with
+`/calibration`, then `/policy posture balanced` to start enforcing.
+
+## Layout
+
+```
+extensions/   policy gate, router, feedback loop  (junction-linked into ~/.pi/agent/extensions)
+config/       policy.json, environments.json, roles.json, models.json  (version-controlled)
+suite/        benchmark harness: judged set, task runner, drift; results in suite/results/
+tests/        unit tests (node:test via jiti)
+scripts/      install.ps1, run-ts.mjs, verify-judge.ts
+```
+
+## Target platform
+
+Windows / PowerShell first. Models on Ollama Cloud.

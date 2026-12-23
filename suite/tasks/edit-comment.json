@@ -1,0 +1,10 @@
+{
+  "id": "edit-comment",
+  "family": "small edit",
+  "role": "driver",
+  "prompt": "Open scripts/run-ts.mjs and add a comment line directly above the first line explaining that it runs TypeScript files via jiti. Touch only that file.",
+  "repo": "C:/Users/user/projects/pi-toolkit",
+  "tools": "read,edit,ls",
+  "requiresCopy": true,
+  "rubric": "File changed, comment present, nothing else modified (git diff of the pinned copy). Pass/fail."
+}

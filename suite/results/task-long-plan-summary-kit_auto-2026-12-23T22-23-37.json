@@ -1,0 +1,21 @@
+{
+  "ts": "2026-12-23T22:23:37.982Z",
+  "mode": "tasks",
+  "task": "long-plan-summary",
+  "family": "long-context",
+  "role": "driver",
+  "model": "kit/auto",
+  "workdir": "C:/Users/user/projects/pi-toolkit",
+  "durationMs": 7837,
+  "toolCalls": 4,
+  "costUsd": 0,
+  "tokens": {
+    "in": 14629,
+    "out": 465
+  },
+  "routerRoutes": 3,
+  "rawEventCount": 529,
+  "rubric": "All 13 steps present in order with correct verdicts (deny/ask/allow). Score 0-13.",
+  "score": null,
+  "outputBytes": 741105
+}
