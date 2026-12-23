@@ -35,7 +35,11 @@ What exists today:
   drift report, session auto-tightening with permanent changes proposed as a diff, rule proposals
   (never written to `policy.json` without approval). The **price-changed alarm** compares the
   `roles.json` snapshot against the published `https://ollama.com/pricing` table (cached 24h),
-  because pi's registry reports cost 0 for every Ollama model and can never see a change.
+  because pi's registry reports cost 0 for every Ollama model and can never see a change. An
+  optional **spend cross-check** (`OLLAMA_API_KEY` set) derives effective prices from what we were
+  *actually charged* (`ollama.com/api/usage`, on-peak-hour path for the 24h range, band test for
+  30d) and reports `SPEND DRIFT` only when that interval is disjoint from the list band - so an
+  unknown on/off-peak mix can never manufacture a false alarm.
 - **Suite** (`suite/`) — offline judged set, benchmark tasks through the real pi harness, drift
   check; results in `suite/results/` (version-controlled), with USD cost computed from the
   `roles.json` catalog snapshot × the off-peak multiplier (pi reports $0 for Ollama models).
@@ -49,6 +53,10 @@ npm run suite -- tasks      # benchmark tasks through the real pi harness
 npm run suite -- drift      # role bindings vs the local daemon catalog
 scripts\install.ps1         # (re)link extensions + merge models.json into ~/.pi/agent
 ```
+
+Optional: set `OLLAMA_API_KEY` (create one at `ollama.com/settings/keys`) to enable the spend
+cross-check in the drift report - effective prices derived from your actual charges, not list
+price. Without it the report just notes the skip.
 
 Inside pi: `/policy status`, `/policy why <cmd>`, `/policy posture audit|balanced|strict|open`,
 `/policy propose`, `/policy review`, `/calibration`, `/suite status`.

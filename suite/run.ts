@@ -58,6 +58,7 @@ import {
 import { minConfidence } from "../extensions/feedback/calibration.ts";
 import { computeDrift, formatDrift, type LiveEntry } from "../extensions/feedback/drift.ts";
 import { loadLivePrices } from "../extensions/feedback/pricing.ts";
+import { loadSpendReport } from "../extensions/feedback/spend.ts";
 import { loadRoles, isOffPeak, DEFAULT_OFFPEAK } from "../extensions/router/roles.ts";
 import { readLedger } from "../extensions/policy/ledger.ts";
 import { classifyHttp } from "./systemone-client.ts";
@@ -608,12 +609,22 @@ async function runDrift(): Promise<void> {
   // pi's registry reports cost 0 for every Ollama model, so without this the
   // PRICE CHANGED alarm has nothing to compare against (PLAN.md §8.2).
   const prices = await loadLivePrices();
-  const report = computeDrift(roles, live, { livePrices: prices.prices, priceSource: prices.source });
+  // Optional: what we were ACTUALLY charged (needs OLLAMA_API_KEY), vs the
+  // list prices above. Never fails the drift check.
+  const spend = await loadSpendReport(roles, { timeoutMs: 5000 });
+  const report = computeDrift(roles, live, {
+    livePrices: prices.prices,
+    priceSource: prices.source,
+    spendRows: spend.rows,
+    spendSource: spend.source,
+  });
   console.log(formatDrift(report));
   console.log("");
   console.log("note: presence heuristic from the local daemon's pulled-model list;");
   console.log("      cloud models may be available without being pulled.");
   console.log("      prices: published ollama.com table, independent of pi's registry.");
+  console.log("      spend:  ollama.com/api/usage (set OLLAMA_API_KEY to enable) - derived effective");
+  console.log("              prices from actual charges; only disjoint-from-list alarms.");
   console.log("      Run '/suite status' inside pi for the same report plus recent results.");
 }
 

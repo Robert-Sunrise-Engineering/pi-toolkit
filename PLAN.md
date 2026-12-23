@@ -1121,6 +1121,20 @@ demand, cached 24h at `~/.pi/agent/pi-toolkit/prices.json`, parsed by
 `extensions/feedback/pricing.ts`). An unavailable price source degrades to "price check
 skipped", never to a false alarm; a changed price is reported for review, never written.
 
+**Spend cross-check (optional, second signal):** there is no public price-list API on Ollama
+(verified against `docs/openapi.yaml`: the surface is `/v1/*`, `/api/generate|chat|...`,
+`/api/usage`, `/api/balance` - no pricing endpoint), but `GET /api/usage?group_by=model`
+bearer-authenticated with `OLLAMA_API_KEY` reports **what we were actually charged** per model
+(`usage_usd`, `input_tokens`, `cached_input_tokens`, `output_tokens`, hourly buckets for `24h`).
+`extensions/feedback/spend.ts` subtracts the snapshot-priced part of the bill (cached + output)
+and solves the rest for the input price. The unknown on/off-peak multiplier turns the point into
+an INTERVAL `[P(1), P(mult)]`, and we alarm (`SPEND DRIFT`) only when that interval is **disjoint**
+from the snapshot band `[mult*P_snap, P_snap]` - overlap (including "can't tell the peak mix")
+is `ok`. The `24h` range has hour granularity, so full on-peak hours (weekday 12:00-18:00 UTC)
+are isolated where `m == 1` is known and the test becomes a tight point comparison; below
+`minTokens` non-cached input the row is `insufficient`, never a verdict. No key / API failure /
+shape change degrades to a note in the report - the list-price alarm above still runs.
+
 **Response:** write a drift report and surface it with `/suite status`. Never auto-swap.
 
 **Promotion:** the only path from "new model" to "role binding" is

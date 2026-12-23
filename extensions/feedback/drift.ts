@@ -46,6 +46,13 @@ export interface DriftReport {
   priceCheckSkipped?: number;
   /** Where the live prices came from, e.g. "https://ollama.com/pricing (cached ...)". */
   priceSource?: string;
+  /**
+   * Optional spend cross-check (extensions/feedback/spend.ts): effective
+   * input prices derived from ollama.com/api/usage vs the snapshot. Set only
+   * when OLLAMA_API_KEY is present; absence leaves the list-price alarm alone.
+   */
+  spendRows?: Array<{ model: string; status: "ok" | "SPEND DRIFT" | "insufficient"; path?: string; detail?: string }>;
+  spendSource?: string;
 }
 
 function splitRef(ref: string): { provider: string; id: string } {
@@ -69,6 +76,9 @@ export interface DriftOptions {
   livePrices?: Record<string, { input: number; output?: number }>;
   /** Provenance string for PRICE CHANGED details. */
   priceSource?: string;
+  /** Spend cross-check result (from feedback/spend.ts); shown as its own section. */
+  spendRows?: DriftReport["spendRows"];
+  spendSource?: string;
 }
 
 /** Compare roles.json bindings + snapshot against the live catalog. */
@@ -158,9 +168,12 @@ export function computeDrift(roles: RolesFile, live: LiveEntry[], opts: DriftOpt
     ts: new Date().toISOString(),
     rows,
     newUnassigned,
-    changed: rows.some((r) => r.status !== "ok"),
+    changed:
+      rows.some((r) => r.status !== "ok") || (opts.spendRows ?? []).some((r) => r.status === "SPEND DRIFT"),
     ...(priceCheckSkipped > 0 ? { priceCheckSkipped } : {}),
     ...(opts.priceSource ? { priceSource: opts.priceSource } : {}),
+    ...(opts.spendRows && opts.spendRows.length ? { spendRows: opts.spendRows } : {}),
+    ...(opts.spendSource ? { spendSource: opts.spendSource } : {}),
   };
 }
 
@@ -179,6 +192,13 @@ export function formatDrift(report: DriftReport): string {
         ]
       : []),
     ...(report.priceSource ? [`price source: ${report.priceSource}`] : []),
+    ...(report.spendSource
+      ? [
+          "",
+          `spend cross-check (what we were actually charged, not list price): ${report.spendSource}`,
+          ...(report.spendRows ?? []).map((r) => `  ${r.model.padEnd(28)} ${r.status}${r.path ? ` [${r.path}]` : ""}${r.detail ? `  ${r.detail}` : ""}`),
+        ]
+      : []),
   ];
   return lines.join("\n");
 }
