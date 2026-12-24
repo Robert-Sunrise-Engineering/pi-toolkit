@@ -1,0 +1,29 @@
+{
+  "ts": "2026-12-24T00:17:03.161Z",
+  "mode": "tasks",
+  "task": "edit-comment",
+  "family": "small edit",
+  "role": "driver",
+  "model": "mimo-v2.6-flash:cloud",
+  "workdir": "C:\\Users\\user\\projects\\pi-toolkit\\suite\\work\\edit-comment",
+  "durationMs": 7938,
+  "toolCalls": 4,
+  "valueUsd": 0.00032530400000000006,
+  "valueSource": "catalog",
+  "basis": "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this",
+  "offPeak": true,
+  "utcHour": 0,
+  "tokens": {
+    "in": 3572,
+    "out": 512,
+    "cacheRead": 2560
+  },
+  "routerRoutes": 0,
+  "rawEventCount": 437,
+  "rubric": "File changed, comment present, nothing else modified (git diff of the pinned copy). Pass/fail.",
+  "score": 1,
+  "scoreDetail": "PASS changed paths == [scripts/run-ts.mjs] (changed: scripts/run-ts.mjs); PASS added line matches /^\\s*//.*jiti/",
+  "answer": "Added in `scripts/run-ts.mjs`:\n\n```\n// Runs TypeScript files via jiti.\n#!/usr/bin/env node\n// Runs TypeScript entry file outside pi, using jiti ...\n```\n\n⚠️ One caveat: the shebang `#!/usr/bin/env node` must be on **line 1** for the kernel to exec the file directly (e.g. `./scripts/run-ts.mjs`). With a comment above it, direct execution via `./...` will fail — `node scripts/run-ts.mjs ...` still works fine.\n\nIf you'd rather keep it executable, I can move the comment to line 2 (right below the shebang) — just say the word.",
+  "pinSha": "dc0a7bc306871a14fe7a77e43514bbcaf4528c23",
+  "outputBytes": 146224
+}

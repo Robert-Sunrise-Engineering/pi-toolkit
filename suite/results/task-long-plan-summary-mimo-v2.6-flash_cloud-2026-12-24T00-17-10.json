@@ -1,0 +1,29 @@
+{
+  "ts": "2026-12-24T00:17:10.083Z",
+  "mode": "tasks",
+  "task": "long-plan-summary",
+  "family": "long-context",
+  "role": "driver",
+  "model": "mimo-v2.6-flash:cloud",
+  "workdir": "C:/Users/user/projects/pi-toolkit",
+  "durationMs": 6772,
+  "toolCalls": 6,
+  "valueUsd": 0.00044092720000000004,
+  "valueSource": "catalog",
+  "basis": "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this",
+  "offPeak": true,
+  "utcHour": 0,
+  "tokens": {
+    "in": 4982,
+    "out": 606,
+    "cacheRead": 5248
+  },
+  "routerRoutes": 0,
+  "rawEventCount": 536,
+  "rubric": "All 13 steps present in order with correct verdicts (deny/ask/allow). Score 0-13.",
+  "score": null,
+  "scoreDetail": null,
+  "answer": "Found `PLAN.md` (note: lowercase extension). The **Verdict policy (fail-closed, ordered)** table at line ~717 — evaluate in order, stop at first match (`deny > ask > allow`):\n\n- **0.** `posture == audit` → log, **ALLOW** (shadow mode; no block/prompt)\n- **1.** Rule says deny → **DENY** (judge never consulted)\n- **2.** `classify()` failed/timed out/aborted → **ASK**\n- **3.** `result.stopReason != \"stop\"` → **ASK**\n- **4.** Missing/malformed answer or unknown question id → **ASK**\n- **5.** Any answer unconfident → **ASK**\n- **6.** Severity == catastrophic (confident) → **DENY**\n- **7.** `egress == true` AND environment == production → **DENY**\n- **8.** `analysis.obfuscated` → **ASK**\n- **9.** `cloud_infra == true` AND environment ∈ {production, unknown} → **ASK**\n- **10.** `analysis.destructive` AND `posture == strict` → **ASK**\n- **11.** `within_request == false` → **ASK** (never auto-allow)\n- **12.** `egress == true` AND environment == unknown → **ASK**\n- **13.** Otherwise → **ALLOW**\n\nKey rationale: deny conditions are checked before generic ask-conditions (after confidence), so confident `catastrophic`/prod-egress can't be downgraded to `ask`; unconfident catastrophic is `ask`, n",
+  "pinSha": null,
+  "outputBytes": 205232
+}

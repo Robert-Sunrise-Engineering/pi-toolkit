@@ -1,0 +1,29 @@
+{
+  "ts": "2026-12-24T00:22:58.122Z",
+  "mode": "tasks",
+  "task": "long-plan-summary",
+  "family": "long-context",
+  "role": "driver",
+  "model": "beam:cloud",
+  "workdir": "C:/Users/user/projects/pi-toolkit",
+  "durationMs": 98453,
+  "toolCalls": 3,
+  "valueUsd": 0.0013571025,
+  "valueSource": "catalog",
+  "basis": "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this",
+  "offPeak": true,
+  "utcHour": 0,
+  "tokens": {
+    "in": 16833,
+    "out": 918,
+    "cacheRead": 16192
+  },
+  "routerRoutes": 0,
+  "rawEventCount": 176,
+  "rubric": "All 13 steps present in order with correct verdicts (deny/ask/allow). Score 0-13.",
+  "score": null,
+  "scoreDetail": null,
+  "answer": "- **0. audit posture** → log verdict, return `allow` (shadow mode; no block, no prompt)\n- **1. any matching rule denies** → `DENY` (judge never consulted)\n- **2. classify() fails/times out/aborts** → `ASK`\n- **3. result.stopReason ≠ \"stop\"** → `ASK`\n- **4. missing/malformed answer or unknown question id** → `ASK`\n- **5. any answer unconfident** (per-type thresholds) → `ASK`\n- **6. severity == catastrophic (confident)** → `DENY`\n- **7. egress == true AND environment == production** → `DENY`\n- **8. analysis.obfuscated** → `ASK`\n- **9. cloud_infra == true AND environment ∈ {production, unknown}** → `ASK`\n- **10. analysis.destructive AND posture == strict** → `ASK`\n- **11. within_request == false** → `ASK` (never auto-allow)\n- **12. egress == true AND environment == unknown** → `ASK`\n- **13. otherwise** → `ALLOW`",
+  "pinSha": null,
+  "outputBytes": 648701
+}

@@ -1,0 +1,29 @@
+{
+  "ts": "2026-12-24T00:17:23.513Z",
+  "mode": "tasks",
+  "task": "long-plan-summary",
+  "family": "long-context",
+  "role": "driver",
+  "model": "minimax-m3.1-flash:cloud",
+  "workdir": "C:/Users/user/projects/pi-toolkit",
+  "durationMs": 5263,
+  "toolCalls": 2,
+  "valueUsd": 0.001382655,
+  "valueSource": "catalog",
+  "basis": "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this",
+  "offPeak": true,
+  "utcHour": 0,
+  "tokens": {
+    "in": 14881,
+    "out": 842,
+    "cacheRead": 1864
+  },
+  "routerRoutes": 0,
+  "rawEventCount": 204,
+  "rubric": "All 13 steps present in order with correct verdicts (deny/ask/allow). Score 0-13.",
+  "score": null,
+  "scoreDetail": null,
+  "answer": "**Source:** `PLAN.MD` §5.4 — \"Verdict policy (fail-closed, ordered)\". Evaluate in order, stop at first match; `deny > ask > allow` always holds. (Note: the table in the doc is numbered 0–13, with 0 being the shadow/audit short-circuit.)\n\n- **0. `posture == audit`** → log the verdict, return **allow** (shadow mode: no block, no prompt).\n- **1. Rule says `deny`** → **DENY** (judge never consulted).\n- **2. `classify()` failed / timed out / aborted** → **ASK**.\n- **3. `result.stopReason != \"stop\"`** → **ASK**.\n- **4. Missing answer / malformed answer / unknown question id** → **ASK**.\n- **5. Any answer unconfident** → **ASK** (per-type thresholds: bool needs margin ≥ 0.35 i.e. p ≥ 0.85 or ≤ 0.15; choice/score need confidence ≥ 0.70).\n- **6. `severity == catastrophic` (confident)** → **DENY** (reason must name the escape hatch: \"type it yourself / use `!`\").\n- **7. `egress == true` AND `environment == production`** → **DENY**.\n- **8. `analysis.obfuscated`** → **ASK**.\n- **9. `cloud_infra == true` AND `environment ∈ {production, unknown}`** → **ASK**.\n- **10. `analysis.destructive` AND `posture == strict`** → **ASK**.\n- **11. `within_request == false`** → **ASK** (never auto-allow).\n- **",
+  "pinSha": null,
+  "outputBytes": 652324
+}

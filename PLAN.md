@@ -1321,8 +1321,36 @@ The user reports (from Claude Code experience, which we treat as prior evidence,
   `roles.judge` already ships; no change.** Corollary now recorded in §11 Q2: thresholds are
   judge-specific (the shipped 0.7/0.2 knee yields a false-allow under `clef`), so any judge swap
   must re-run the sweep first.
-- **H1/H2 unblocked** - task results now carry `score` + `valueUsd` + tokens (§8.3 scoring), so
-  driver-model comparisons are measurable.
+- **H1/H2/H3 first pass (2026-12-24, 4 models × 2 driver tasks, direct `--model` refs, off-peak
+  (00:00 UTC), n=1 per cell, routes=0 so no router interference):** -
+
+  | model | edit-comment score | edit value | long-plan value | total value | wall time (edit / plan) |
+  |---|---|---|---|---|---|
+  | `mimo-v2.6-flash` | 1 | $0.0003 | $0.0004 | **$0.0007** | 7.9s / 6.8s |
+  | `minimax-m3.1-flash` | 1 | $0.0007 | $0.0014 | $0.0021 | 7.8s / 5.3s |
+  | `beam` | 1 | $0.0005 | $0.0014 | $0.0019 | **235.8s / 98.5s** |
+  | `deepseek-v4.1-flash` | 0* | $0.0009 | $0.0015 | $0.0024 | 6.3s / 5.2s |
+
+  - **H1 first pass: SUPPORTED** - mimo ties minimax on the scored task (1/1) at **3× lower
+    total value** ($0.0007 vs $0.0021); long-plan answers look alike at this granularity (both
+    ~14 bullets covering all 13 steps).
+  - **H2 first pass: SUPPORTED** - mimo total $0.0007 vs beam $0.0019 per the same two tasks, so
+    mimo is cheaper per completed task despite beam's cheaper input price (output/cache dominate,
+    as predicted). Bonus: beam's wall-clock is **~30× worse** (236s / 98s vs 8s / 7s).
+  - **H3 first pass: NOT SUPPORTED** - deepseek is 3.4× more expensive than mimo ($0.0024 vs
+    $0.0007, its $0.30 input price outweighs any quality edge even off-peak) and its edit score
+    was 0 - but see the * caveat: the 0 was a **justified refusal**, not incompetence.
+  - **\* Task-spec flaw uncovered by round 1:** `edit-comment`'s prompt ("directly above the first
+    line") conflicts with the file's `#!/usr/bin/env` shebang AND line 2 already contains an
+    equivalent comment. The mechanical scores (mimo 1, minimax 1, beam 1, deepseek 0) therefore
+    *invert* judgment quality: `minimax` placed the comment safely below the shebang (best edit),
+    `mimo` complied literally then warned about the shebang, `beam` complied silently (breaking
+    direct exec), `deepseek` refused with a correct analysis of both problems. **The rubric
+    rewards literal compliance with a bad spec.** Fix the prompt (unique marker, placement below
+    the shebang, acknowledge the existing comment) before round 2; treat round-1 edit scores as
+    spec-compliance only.
+  - Caveats: n=1 per cell (no error bars), long-plan/plan/review tasks remain unscored
+    (subjective rubrics), value is list-price × off-peak uniformly applied.
 
 **Explicit caution from prior evidence:** the user's observation that `mimo` beat `minimax` *in
 Claude Code* may be a harness artefact. pi's system prompt, tool schemas, and tool-call formatting
