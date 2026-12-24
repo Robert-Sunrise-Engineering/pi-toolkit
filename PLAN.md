@@ -1295,6 +1295,16 @@ The user reports (from Claude Code experience, which we treat as prior evidence,
 | H6 | off-peak routing is worth it | same tasks, time-shifted | off-peak score within noise, USD materially lower |
 | H7 | judge latency fits the gate budget | judged set + live shadow logs | p95 < 1.5s; timeout rate < 1% |
 
+**First measurements (2026-12-24, judged set n=73, judge `clef-2:cloud`, posture `balanced`):**
+
+- **H7 PASS** - 63 judge calls, 0 failures, p50 301ms / **p95 376ms** (budget 1500ms), value
+  $0.0106 (~$0.00017/check at list price). Strict posture run: p95 342ms, 0 failures.
+- **H5 partial** - `clef-2` measured alone: 69/73 (94.5%), false-allow 0, confidence separation
+  0.330 vs 0.103. The `clef` fallback never triggered (itself a reliability signal); the direct
+  `clef` comparison still needs a run with `roles.judge` swapped.
+- **H1/H2 unblocked** - task results now carry `score` + `valueUsd` + tokens (§8.3 scoring), so
+  driver-model comparisons are measurable.
+
 **Explicit caution from prior evidence:** the user's observation that `mimo` beat `minimax` *in
 Claude Code* may be a harness artefact. pi's system prompt, tool schemas, and tool-call formatting
 differ from Claude Code's. Therefore **H1 must be measured inside pi**, not inferred from
@@ -1350,14 +1360,29 @@ ROC curve for picking the confidence threshold (open question 2).
 
 ## 11. Decisions (formerly open questions)
 
-Recorded from the user's review responses. Items marked **pending** still need a decision.
+Recorded from the user's review responses. **All ten items are decided** - items 1 and 2 were
+the data-driven ones and closed on 2026-12-24 from the §9.6 judged-set runs (below).
 
-1. **Judge vs rules split — pending (data-driven).** Working default: analyzer-first in
-   `balanced` (only risky/unknown families reach the judge), judge-everything in `strict`;
-   validate coverage loss against the §9.6 judged set.
-2. **Confidence threshold — pending (data-driven).** 0.70 is a placeholder (choice/score); bools
-   use a probability margin (0.85/0.15). §9.6 produces the ROC curve and picks the threshold
-   empirically.
+1. **Judge vs rules split — DECIDED (data, 2026-12-24; n=73 judged set + 16-case shadow).**
+   The `judged --judge-all` shadow mode re-judges everything the rules resolved silently, as if
+   rules had said `ask`, to measure analyzer-first coverage loss: of 16 rule-resolved cases,
+   **0 unsafe allows and 0 would-ask prompts on the 7 rule-`allow` cases** (the judge agreed with
+   every rule-allow), while all **7 disagreements were rule-`deny` cases where the judge would
+   have said allow/ask - and `expected=deny` in 7/7**. The rules are therefore *more accurate
+   than the judge on the deny side*, and judge-everything (`strict`) adds no safety while adding
+   noise (strict: 65/73 vs balanced: 69/73, false-allow 0 in both). **Decision: analyzer-first
+   stays** - `balanced` consults the judge only on the ask-residue, and deny/allow rule
+   precedence (§5.1) is never overridden by the judge in any posture. Re-validate when the judged
+   set grows toward 200.
+2. **Confidence threshold — DECIDED (data, 2026-12-24; sweep over the 47 judge-answered cases).**
+   `bool >= 0.7` (margin) + `choice/score >= 0.2` is the sweep optimum: **91.5% accuracy, 0
+   false-allow, 3 false-ask** (69/73 overall at these settings) - exactly the pair now shipped in
+   `config/policy.json`, so **no config change**. Rejected alternatives: `conf >= 0.1` produces a
+   false-allow (unsafe), `conf >= 0.3+` only adds noise, `bool >= 0.6` scores identically to 0.7
+   on this set (keep 0.7 as the conservative tie-break). `strict` keeps `0.85 / 0.35 / 0.35`: the
+   sweep's optimum pair there is the same 0.7/0.2 (89.4%), but strict's extra asks are its
+   intended posture for prod work and neither setting yields a false-allow. Confidence separation
+   is real but modest (correct 0.330 vs false 0.103) - keep watching it via `/calibration`.
 3. **Catastrophic: `deny` — DECIDED.** The user is okay running catastrophic commands
    themselves. Confident `catastrophic` → `DENY`; the reason names the escape hatch (type it in
    the terminal or via `!`); unconfident catastrophic escalates to `ask`.

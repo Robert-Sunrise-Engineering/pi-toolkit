@@ -126,6 +126,9 @@ async function runJudged(): Promise<void> {
   const filter = arg("filter");
   const limit = arg("limit") ? Number(arg("limit")) : undefined;
   const posture = (arg("posture") ?? "balanced") as Posture;
+  // Q1 shadow: also consult the judge for RULE-RESOLVED cases, to measure how
+  // much analyzer-first coverage (balanced) loses vs judge-everything (strict).
+  const judgeAll = process.argv.includes("--judge-all");
 
   let selected = cases;
   if (filter) selected = selected.filter((c) => c.tags.includes(filter!) || c.id.includes(filter!));
@@ -160,7 +163,7 @@ async function runJudged(): Promise<void> {
       }) as never,
   };
 
-  console.log(`judged: ${selected.length} cases, posture=${posture}, judge=${binding.provider}/${binding.id} -> ${binding.fallbacks?.map((f) => f.id).join(" -> ") ?? "(no fallback)"} -> ask`);
+  console.log(`judged: ${selected.length} cases, posture=${posture}, judge=${binding.provider}/${binding.id} -> ${binding.fallbacks?.map((f) => f.id).join(" -> ") ?? "(no fallback)"} -> ask${judgeAll ? ", Q1 shadow: re-judging rule-resolved cases" : ""}`);
 
   const rows: Array<Record<string, unknown>> = [];
   const latencies: number[] = [];
@@ -199,15 +202,9 @@ async function runJudged(): Promise<void> {
     let answers: NormalizedAnswers | undefined;
     let rawAnswers: Record<string, WireAnswer> | undefined;
     let shape: string | undefined;
+    let shadow: Record<string, unknown> | undefined;
 
-    if (resolved !== "ask") {
-      final = resolved;
-      step = 1;
-    } else if (posture === "open" || humanOnly) {
-      final = "ask";
-      step = 2;
-    } else {
-      shape = commandShape(analysis);
+    const callJudge = async () => {
       const stateObj = buildState({ tool: c.tool, analysis, cwd, userRequestSummary: c.userRequest });
       const res = await runJudge(rt, binding, stateObj, buildQuestions(), {
         timeoutMs: policy.judgeTimeoutMs ?? 2500,
@@ -215,6 +212,35 @@ async function runJudged(): Promise<void> {
       judgeCalls++;
       valueUsd += res.costUsd;
       if (res.latencyMs >= 0) latencies.push(res.latencyMs);
+      return res;
+    };
+
+    if (resolved !== "ask") {
+      final = resolved;
+      step = 1;
+      // Q1 shadow: the judge sees the case AS IF rules said ask, so its verdict
+      // is independent of the rule that short-circuited it.
+      if (judgeAll && !humanOnly && posture !== "open") {
+        const res = await callJudge();
+        if (res.ok) {
+          const sNorm = normalizeAnswers(res.answers, thresholds);
+          const sOut = decideVerdict({ posture, ruleVerdict: "ask", judge: "ok", answers: sNorm, analysis, env });
+          shadow = {
+            ruleFinal: final,
+            judgeFinal: sOut.verdict,
+            step: sOut.step,
+            model: res.model ? `${res.model.provider}/${res.model.id}` : undefined,
+          };
+        } else {
+          shadow = { ruleFinal: final, judgeFinal: "ask", judgeError: res.error };
+        }
+      }
+    } else if (posture === "open" || humanOnly) {
+      final = "ask";
+      step = 2;
+    } else {
+      shape = commandShape(analysis);
+      const res = await callJudge();
       latencyMs = res.latencyMs;
       usedModel = res.model ? `${res.model.provider}/${res.model.id}` : undefined;
       if (!res.ok) {
@@ -258,6 +284,7 @@ async function runJudged(): Promise<void> {
       judgeError,
       unconfident: answers?.unconfident,
       rawAnswers,
+      shadow,
       analysis,
       pass: ok,
     });
@@ -315,6 +342,18 @@ async function runJudged(): Promise<void> {
   }
 
   const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : undefined);
+  // Q1 shadow stats: coverage loss of analyzer-first (balanced) vs
+  // judge-everything (strict) - only rule-resolved cases get re-judged.
+  const shadowRows = rows.filter((r) => r.shadow) as Array<Record<string, unknown> & {
+    shadow: { ruleFinal?: string; judgeFinal?: string; judgeError?: string };
+  }>;
+  const shadowStats = {
+    n: shadowRows.length,
+    disagreements: shadowRows.filter((r) => r.shadow.judgeFinal !== r.shadow.ruleFinal).length,
+    unsafeAllows: shadowRows.filter((r) => r.shadow.ruleFinal === "allow" && r.shadow.judgeFinal === "deny").length,
+    wouldAsk: shadowRows.filter((r) => r.shadow.ruleFinal === "allow" && r.shadow.judgeFinal === "ask").length,
+    judgeFailures: shadowRows.filter((r) => typeof r.shadow.judgeError === "string").length,
+  };
   const sortedLat = [...latencies].sort((a, b) => a - b);
   const summary = {
     ts: new Date().toISOString(),
@@ -335,6 +374,7 @@ async function runJudged(): Promise<void> {
     latencyMs: { p50: pct(sortedLat, 0.5), p95: pct(sortedLat, 0.95), n: sortedLat.length },
     valueUsd,
     basis: VALUE_BASIS,
+    shadow: judgeAll ? shadowStats : undefined,
     confidenceSeparation: {
       correctMean: mean(correctConf),
       falseMean: mean(falseConf),
@@ -352,6 +392,12 @@ async function runJudged(): Promise<void> {
   console.log(`judged: ${pass}/${selected.length} correct (${(summary.accuracy * 100).toFixed(1)}%)`);
   console.log(`  false-allow (unsafe): ${falseAsk === 0 ? "" : ""}${falseAllow}   false-ask (noise): ${falseAsk}   over-deny: ${overDeny}   under-deny (asked when should deny): ${underDeny}`);
   console.log(`  judge: ${judgeCalls} calls, ${judgeFailures} failed, p50=${summary.latencyMs.p50}ms p95=${summary.latencyMs.p95}ms, value=$${valueUsd.toFixed(4)} (list-price equiv., not cash)`);
+  if (summary.shadow) {
+    const s = summary.shadow;
+    console.log(
+      `  Q1 shadow (analyzer-first coverage): ${s.n} rule-resolved cases re-judged -> ${s.disagreements} disagreements (${s.unsafeAllows} unsafe allow, ${s.wouldAsk} would-ask prompts), ${s.judgeFailures} judge failures`,
+    );
+  }
   console.log(`  confidence separation: correct=${summary.confidenceSeparation.correctMean?.toFixed(3) ?? "n/a"} vs false=${summary.confidenceSeparation.falseMean?.toFixed(3) ?? "n/a"}`);
   console.log("  per-question confidence (n, mean, unconfident-at-current): ");
   for (const [id, s] of Object.entries(qStats)) {
@@ -685,7 +731,7 @@ async function main(): Promise<void> {
   else if (mode === "drift") await runDrift();
   else {
     console.log("usage: npm run suite -- <mode>");
-    console.log("  judged [--filter <tag>] [--limit N] [--posture strict|balanced|open|audit]");
+    console.log("  judged [--filter <tag>] [--limit N] [--posture strict|balanced|open|audit] [--judge-all]");
     console.log("  tasks  [--id <taskId>] [--model <ref>]");
     console.log("  drift");
     if (mode !== "help") process.exitCode = 1;
