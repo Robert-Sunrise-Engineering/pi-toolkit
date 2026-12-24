@@ -1,0 +1,90 @@
+# NEXT.md — session handoff
+
+**Read this first next session.** `PLAN.md` is the design; this is the state.
+Last session ended **2026-12-24** at commit `e4c3617` — clean tree, **183 tests green**.
+
+## Verify in 30 seconds
+
+```powershell
+npm test                        # expect 183 pass
+git log --oneline -8            # history below e4c3617 is all prior work
+npm run suite -- drift          # quota lines + price source; also records a quota sample
+```
+
+## Where we are
+
+Everything in `PLAN.md` through **M6 is built, installed (junctions in `~/.pi/agent/extensions/`),
+and running**: policy gate (rules → clef-2 → human) live in **`audit` (shadow) posture**, router
+(`kit/auto`), trust map, ledger + calibration, drift/price/quota analytics, and a scoring suite
+(`--judge`, `--judge-all`, `--model`, `--repeat` flags). Model comparisons H1–H3, H5, H7 are
+**measured and recorded in PLAN §9**; H4 is deliberately deferred. The only critical-path item
+left is the **audit week → `/calibration` → `/policy posture balanced`** — it is human/calendar
+gated, nothing blocks on code.
+
+## H-board (PLAN §9 has the tables)
+
+| H1 | H2 | H3 | H4 | H5 | H6 | H7 |
+|---|---|---|---|---|---|---|
+| ✅ supported (n=3: mimo ties score, 27% cheaper than minimax) | ✅ supported (mimo ~49% cheaper than beam; beam 19× slower) | ❌ not supported (deepseek ties score, 45% dearer) | ⏸ deferred — needs an **LLM-judge rubric scorer** (user decision, option b) | ✅ `clef-2` wins (0 vs 1 false-allow; separation 0.227 vs 0.069) | ⚙️ infra built (value accounting + off-peak metering analyzer), **data pending** | ✅ PASS (p95 376ms) |
+
+## Queued, in order
+
+1. **Rollout (#1)** — ~1 week of audit-posture decisions → `/calibration` review →
+   `/policy posture balanced`. Watch false-allow and confidence separation there; auto-tighten
+   (session-scoped) fires above 1% over ≥100 audit samples.
+2. **H4 — LLM-judge rubric scorer** (decision b): scores `plan-s3` / `review-policy`
+   (0–3 rubrics) so planner/reviewer comparisons become possible; until then `score: null`.
+3. **Quota analytics — waiting on samples, nothing to code:**
+   | line in `/suite status` | flips to real numbers when |
+   |---|---|
+   | `session burn` | ≥3 snapshots in the current window spanning ≥15 min (spread-out, not back-to-back) |
+   | `value/quotum` | ≥2 same-session intervals ≥0.5pp — **accumulator starts on the NEXT pi session** (this session predates the `message_end` handler) |
+   | `H6a off-peak metering` | intervals with contrasting on/off-peak mixes (one run inside 12:00–18:00 UTC + one overnight); current collinear data → `no-contrast` by design |
+   | `plan terms` | snapshots spanning a session reset (first boundary 01:00Z) |
+   | quota `RISK` | projected time-to-zero < time-to-reset (the actual alarm) |
+4. **Optional, cheap:** set `OLLAMA_API_KEY` → spend cross-check derives effective prices from
+   actual charges (gateway itself stays counts-only); grow the judged set toward 200 for the §9.6
+   ROC; **any `roles.judge` swap must first run `npm run suite -- judged --judge <new-id>`**
+   (thresholds are judge-specific — proven by the H5 A/B).
+5. **Deferred (do not rediscover):** `codemode` gating (v1.1, not enabled), M7+ (subagents, plan
+   mode, background runner, undo), npm packaging, POSIX.
+
+## Gotchas learned the hard way (do not re-discover)
+
+- **pi's Ollama provider hardcodes `cost: {input: 0…}`** (`@ollama/pi/src/catalog.ts`) — every
+  "cost" in pi is $0. Our numbers are **VALUE** (catalog × tokens × off-peak), never cash
+  (PLAN §5.9: value vs quota vs cash).
+- **Local gateway is keyless** for `GET :11434/api/usage?group_by=model` and `/api/balance`, but
+  usage relays **request counts only** (no `usage_usd`/tokens) → dollar derivation needs
+  `OLLAMA_API_KEY` (or a daemon that relays more).
+- **No public price-list API** (verified in `docs/openapi.yaml`); list prices come from scraping
+  `https://ollama.com/pricing` (cached 24h in `~/.pi/agent/pi-toolkit/prices.json`); `cost 0`
+  from a provider means *unknown*, never *free* (false-alarm lesson in commit `8023845`).
+- **Suite flags:** `tasks [--id --model --repeat N]`, `judged [--judge <id>] [--judge-all]
+  [--posture] [--filter --limit]`, `drift`. `--judge-all` = Q1 shadow; overrides disable
+  fallbacks on purpose.
+- **`edit-comment` spec is v2** (below-shebang, unique marker) with a `keepFirstLine ^#!` guard;
+  **round-1 scores are spec-compliance only** (they inverted judgment — deepseek's 0 was the best
+  answer). Round-2: everyone 3/3.
+- **A `new Promise(async () => …)` that never calls `resolve()` = Node exit 13** (unfinished
+  top-level await). The suite's runner chains an async IIFE for this reason — keep it that way.
+- Tests live in `tests/run.ts` (explicit import list — register new files there); jiti loads TS
+  the same way pi does.
+
+## Machine-local state (gitignored, outside the repo)
+
+- `~/.pi/agent/pi-toolkit/balance-history.jsonl` — quota snapshots (currently clustered within
+  minutes; needs spread), `prices.json` (24h), `drift.json`, `session-state.json`
+- `~/.pi/agent/policy-ledger.jsonl` — gate decisions (audit/shadow entries only so far)
+- `suite/work/edit-comment` — pinned clone at `dc0a7bc` (runner resets it every rep)
+- Gate config: `config/policy.json` (posture **audit**, thresholds 0.7/0.2 confirmed optimal)
+
+## First actions next session
+
+1. `npm test` + `git log --oneline -8` (sanity).
+2. Restart pi **fresh** (not `/reload` semantics matter: value accumulator resets per session) so
+   `value/quotum` starts collecting; then `npm run suite -- drift` now and once more ≥15 min later
+   → the burn line turns into a rate.
+3. Check `/calibration` for accumulated audit decisions — if the week is up, review and flip to
+   `balanced` (that was the whole point of the gate).
+4. If working the queue: #2 = LLM-judge rubric scorer (design in PLAN §8.3, `score: null` tasks).

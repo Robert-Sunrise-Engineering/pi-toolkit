@@ -5,11 +5,12 @@ world-class development, research, and agentic harness on Ollama Cloud.
 
 ## Current state
 
-**Implemented — PLAN.md milestones M0–M6 are built, tested (119 unit tests) and installed** via
+**Implemented — PLAN.md milestones M0–M6 are built, tested (183 unit tests) and installed** via
 `scripts/install.ps1` (junctions into `~/.pi/agent/extensions/`, decision models merged into
 `~/.pi/agent/models.json`). The gate currently runs in **`audit` (shadow) posture**: the full
 pipeline executes and every verdict is written to the ledger, but nothing blocks or prompts yet.
-See [`PLAN.md`](./PLAN.md) for architecture, specs, and the milestone list.
+See [`PLAN.md`](./PLAN.md) for architecture, specs, and the milestone list — and
+**[`NEXT.md`](./NEXT.md) for the session handoff: current state, queue, and gotchas.**
 
 What exists today:
 

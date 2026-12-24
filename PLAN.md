@@ -1,8 +1,9 @@
 # pi-toolkit — Personal Agentic Toolset for pi
 
 **Status:** Plan v2.1 — implemented through milestone M6 (gate, trust map, judge, router, feedback,
-  suite all built; 119 unit tests green; installed via `scripts/install.ps1`; gate live in
-  `audit` shadow posture for calibration)
+  suite all built; 183 unit tests green; installed via `scripts/install.ps1`; gate live in
+  `audit` shadow posture for calibration; H1/H2/H3/H5/H7 measured, H4 deferred — see §9).
+  **Session handoff: [`NEXT.md`](./NEXT.md)** (state, queue, gotchas — read that first next time.)
 **Target platform:** Windows / PowerShell (Windows-first; cross-platform later)
 **Primary model platform:** Ollama Cloud
 **Repo:** `C:/Users/user/projects/pi-toolkit`
