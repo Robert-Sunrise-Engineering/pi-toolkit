@@ -146,11 +146,22 @@ async function runJudged(): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  const binding: JudgeBinding = {
-    provider: j.provider,
-    id: j.id,
-    fallbacks: (j.fallbacks ?? []).map((f) => (typeof f === "string" ? { provider: f.split("/")[0] ?? j.provider, id: f.split("/").slice(1).join("/") } : f)),
-  };
+  // --judge [<provider>/]<id> overrides the binding for A/B runs (H5: clef vs
+  // clef-2). Fallbacks are DISABLED for an override: a fallback would silently
+  // answer for the model under test and contaminate the comparison. Failures
+  // stay fail-closed -> ask, counted as judgeFailures.
+  const judgeArg = arg("judge");
+  const binding: JudgeBinding = judgeArg
+    ? {
+        provider: judgeArg.includes("/") ? judgeArg.slice(0, judgeArg.indexOf("/")) : j.provider,
+        id: judgeArg.includes("/") ? judgeArg.slice(judgeArg.indexOf("/") + 1) : judgeArg,
+        fallbacks: [],
+      }
+    : {
+        provider: j.provider,
+        id: j.id,
+        fallbacks: (j.fallbacks ?? []).map((f) => (typeof f === "string" ? { provider: f.split("/")[0] ?? j.provider, id: f.split("/").slice(1).join("/") } : f)),
+      };
 
   const rt: JudgeRuntime = {
     findOfType: (_type, provider, id) => ({ provider, id }),
@@ -163,7 +174,7 @@ async function runJudged(): Promise<void> {
       }) as never,
   };
 
-  console.log(`judged: ${selected.length} cases, posture=${posture}, judge=${binding.provider}/${binding.id} -> ${binding.fallbacks?.map((f) => f.id).join(" -> ") ?? "(no fallback)"} -> ask${judgeAll ? ", Q1 shadow: re-judging rule-resolved cases" : ""}`);
+  console.log(`judged: ${selected.length} cases, posture=${posture}, judge=${binding.provider}/${binding.id} -> ${binding.fallbacks?.length ? binding.fallbacks.map((f) => f.id).join(" -> ") : "(no fallback)"} -> ask${judgeAll ? ", Q1 shadow: re-judging rule-resolved cases" : ""}`);
 
   const rows: Array<Record<string, unknown>> = [];
   const latencies: number[] = [];
@@ -731,7 +742,7 @@ async function main(): Promise<void> {
   else if (mode === "drift") await runDrift();
   else {
     console.log("usage: npm run suite -- <mode>");
-    console.log("  judged [--filter <tag>] [--limit N] [--posture strict|balanced|open|audit] [--judge-all]");
+    console.log("  judged [--filter <tag>] [--limit N] [--posture strict|balanced|open|audit] [--judge-all] [--judge [<provider>/]<id>]");
     console.log("  tasks  [--id <taskId>] [--model <ref>]");
     console.log("  drift");
     if (mode !== "help") process.exitCode = 1;
