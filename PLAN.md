@@ -1352,6 +1352,32 @@ The user reports (from Claude Code experience, which we treat as prior evidence,
   - Caveats: n=1 per cell (no error bars), long-plan/plan/review tasks remain unscored
     (subjective rubrics), value is list-price × off-peak uniformly applied.
 
+- **Round 2 (2026-12-24, corrected `edit-comment` spec + shebang guard + `--repeat 3`, n=3 per
+  cell, same off-peak conditions, newest-3-per-cell aggregation):**
+
+  | model | edit score (n=3) | edit Σvalue | plan Σvalue | **total Σvalue** | **total wall** |
+  |---|---|---|---|---|---|
+  | `mimo-v2.6-flash` | 3/3 | $0.0006 | $0.0034 | **$0.0040** | 41.5s |
+  | `minimax-m3.1-flash` | 3/3 | $0.0005 | $0.0050 | $0.0055 | 28.2s |
+  | `beam` | 3/3 | $0.0005 | $0.0074 | $0.0078 | **777.8s** |
+  | `deepseek-v4.1-flash` | 3/3 | $0.0010 | $0.0048 | $0.0058 | 26.0s |
+
+  - **H1 SUPPORTED (n=3):** tied scores (3/3 vs 3/3) with mimo **27% cheaper** on total value.
+    minimax's one win: ~30% faster wall-clock (28.2s vs 41.5s).
+  - **H2 SUPPORTED, strongly (n=3):** mimo **~49% cheaper** than beam on identical tasks, and
+    beam's wall-clock is **19× worse** overall (per-cell means 70s/189s vs 6s/7s) - even at equal
+    scores, beam is unusable as an interactive driver.
+  - **H3 NOT SUPPORTED (n=3):** with the fixed spec deepseek scores 3/3 (tie - its round-1
+    "quality edge" was never real, the round-1 0 was the bad prompt) yet costs **45% more** than
+    mimo ($0.0058 vs $0.0040). Score ≥ fails to separate, USD ≤ fails outright.
+  - **Task fix validated:** all four models score 3/3 with the shebang guard passing on every rep
+    (`first line ... keeps /^#!/`) - round-1's score inversion cannot recur, and deepseek's
+    round-1 refusal is confirmed as a spec artifact rather than model behavior.
+- **H4 DEFERRED (user decision 2026-12-24, option b):** the planner/reviewer comparison waits for
+  an LLM-judge rubric scorer. Until it exists, `plan-s3` / `review-policy` keep `score: null` and
+  any H4 read would be manual eyeballing of the stored `answer` fields - explicitly chosen not to
+  do that now.
+
 **Explicit caution from prior evidence:** the user's observation that `mimo` beat `minimax` *in
 Claude Code* may be a harness artefact. pi's system prompt, tool schemas, and tool-call formatting
 differ from Claude Code's. Therefore **H1 must be measured inside pi**, not inferred from

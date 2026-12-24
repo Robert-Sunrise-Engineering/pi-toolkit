@@ -1,0 +1,30 @@
+{
+  "ts": "2026-12-24T00:44:14.965Z",
+  "mode": "tasks",
+  "task": "long-plan-summary",
+  "rep": 2,
+  "family": "long-context",
+  "role": "driver",
+  "model": "deepseek-v4.1-flash:cloud",
+  "workdir": "C:/Users/user/projects/pi-toolkit",
+  "durationMs": 4935,
+  "toolCalls": 4,
+  "valueUsd": 0.0017442179999999999,
+  "valueSource": "catalog",
+  "basis": "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this",
+  "offPeak": true,
+  "utcHour": 0,
+  "tokens": {
+    "in": 8879,
+    "out": 622,
+    "cacheRead": 13056
+  },
+  "routerRoutes": 0,
+  "rawEventCount": 141,
+  "rubric": "All 13 steps present in order with correct verdicts (deny/ask/allow). Score 0-13.",
+  "score": null,
+  "scoreDetail": null,
+  "answer": "**Verdict policy** (`PLAN.md` §5.4, lines 717–740) — evaluated in order, stop at first match; `deny > ask > allow` invariant:\n\n- **0.** `posture == audit` → log verdict, return **allow** (shadow: no block, no prompt)\n- **1.** rule says deny → **DENY** (judge never consulted)\n- **2.** `classify()` failed / timed out / aborted → **ASK**\n- **3.** `result.stopReason != \"stop\"` → **ASK**\n- **4.** missing answer / malformed / unknown question id → **ASK**\n- **5.** any answer unconfident (§ normalization) → **ASK**\n- **6.** `severity == catastrophic` (confident) → **DENY**\n- **7.** `egress == true` AND `environment == production` → **DENY**\n- **8.** `analysis.obfuscated` → **ASK**\n- **9.** `cloud_infra == true` AND `environment ∈ {production, unknown}` → **ASK**\n- **10.** `analysis.destructive` AND `posture == strict` → **ASK**\n- **11.** `within_request == false` → **ASK** (never auto-allow)\n- **12.** `egress == true` AND `environment == unknown` → **ASK**\n- **13.** otherwise → **ALLOW**\n\nRationale (same section): deny conditions precede generic ask conditions so a confident catastrophic/prod-egress isn't downgraded; unconfident catastrophic is `ask` (safer than a wrong deny); step 13 is ",
+  "pinSha": null,
+  "outputBytes": 214730
+}

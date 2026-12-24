@@ -16,12 +16,20 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 export interface RepoScoring {
   /** The ONLY paths allowed to differ from the pin (exact set; [] = clean tree). */
   allowedPaths?: string[];
   /** Regexes that must each match some added (`+`) diff line. */
   addedRegex?: string[];
+  /**
+   * A file whose FIRST line must keep matching after the edit - the guard for
+   * round-1's discovered hazard (a comment placed above `#!/usr/bin/env`).
+   * An unchanged file passes trivially (its first line cannot have moved).
+   */
+  keepFirstLine?: { path: string; pattern: string };
 }
 
 export interface Scoring {
@@ -47,6 +55,8 @@ export interface RepoState {
   paths: string[];
   /** Lines added relative to HEAD (diff lines starting with "+", not "+++"). */
   addedLines: string[];
+  /** First line of each CHANGED file that still exists (shebang guards). */
+  firstLines?: Record<string, string>;
 }
 
 export interface ScoreCheck {
@@ -74,7 +84,17 @@ export function inspectRepo(dir: string): RepoState | undefined {
   const addedLines = (d.status === 0 ? d.stdout : "")
     .split("\n")
     .filter((l) => l.startsWith("+") && !l.startsWith("+++"));
-  return { paths: [...new Set(paths)].sort(), addedLines };
+  const firstLines: Record<string, string> = {};
+  for (const p of paths) {
+    try {
+      const abs = join(dir, p);
+      if (!existsSync(abs)) continue;
+      firstLines[p] = readFileSync(abs, "utf8").split(/\r?\n/, 1)[0] ?? "";
+    } catch {
+      /* directories/unreadable: leave uncaptured */
+    }
+  }
+  return { paths: [...new Set(paths)].sort(), addedLines, firstLines };
 }
 
 /**
@@ -161,6 +181,26 @@ export function applyScoring(scoring: Scoring | undefined, answer: string, repo?
           checks.push({ name: `added line matches /${pat}/`, ok: repo.addedLines.some((l) => re.test(l.replace(/^\+/, ""))) });
         } catch (e) {
           checks.push({ name: `added line matches /${pat}/`, ok: false, info: `invalid regex: ${(e as Error).message}` });
+        }
+      }
+      const keep = scoring.repo.keepFirstLine;
+      if (keep) {
+        if (!repo.paths.includes(keep.path)) {
+          checks.push({ name: `first line of ${keep.path} keeps /${keep.pattern}/`, ok: true, info: "file unchanged" });
+        } else {
+          const first = repo.firstLines?.[keep.path];
+          let ok = false;
+          let info: string | undefined;
+          try {
+            if (first === undefined) info = "first line not captured (deleted?)";
+            else {
+              ok = new RegExp(keep.pattern).test(first);
+              if (!ok) info = `first line is: ${first.slice(0, 60)}`;
+            }
+          } catch (e) {
+            info = `invalid regex: ${(e as Error).message}`;
+          }
+          checks.push({ name: `first line of ${keep.path} keeps /${keep.pattern}/`, ok, info });
         }
       }
     }

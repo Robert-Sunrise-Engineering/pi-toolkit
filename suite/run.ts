@@ -453,6 +453,9 @@ function loadTasks(): TaskDef[] {
 function runTasks(): Promise<void> {
   const id = arg("id");
   const model = arg("model") ?? "kit/auto";
+  // n-repeat for comparison rounds: every rep resets the pinned copy, so each
+  // repetition starts from identical bytes (H1-H3 round 2, PLAN.md §9).
+  const repeat = Math.max(1, Number(arg("repeat") ?? 1) || 1);
   let tasks = loadTasks();
   if (id) tasks = tasks.filter((t) => t.id === id);
   if (tasks.length === 0) {
@@ -483,30 +486,30 @@ function runTasks(): Promise<void> {
   // async IIFE and chain, so completion AND failures both settle.
   return (async () => {
     for (const t of tasks) {
-      let workdir = t.repo;
-      let pinnedDir: string | undefined;
-      let pinSha: string | undefined;
-      if (t.requiresCopy) {
-        const pinned = join(repoRoot(), "suite", "work", t.id);
-        if (!existsSync(pinned)) {
-          console.log(`SKIP ${t.id}: edit-family task requires a pinned copy at ${pinned} (never run edits on a live tree, §8.3)`);
-          continue;
-        }
-        workdir = pinned;
-        pinnedDir = pinned;
-        // Restore the pin before the run: every run starts from the same bytes,
-        // so scoring compares apples to apples (guard refuses any path outside suite/work).
-        const reset = resetPinned(pinned, join(repoRoot(), "suite", "work"));
-        if (!reset.ok) {
-          console.error(`SKIP ${t.id}: ${reset.note}`);
-          continue;
-        }
-        pinSha = headSha(pinned);
-      }
-      if (!existsSync(workdir)) {
-        console.log(`SKIP ${t.id}: repo ${workdir} not found`);
+      const pinnedDir = t.requiresCopy ? join(repoRoot(), "suite", "work", t.id) : undefined;
+      if (pinnedDir && !existsSync(pinnedDir)) {
+        console.log(`SKIP ${t.id}: edit-family task requires a pinned copy at ${pinnedDir} (never run edits on a live tree, §8.3)`);
         continue;
       }
+      if (!existsSync(t.repo)) {
+        console.log(`SKIP ${t.id}: repo ${t.repo} not found`);
+        continue;
+      }
+
+      for (let rep = 1; rep <= repeat; rep++) {
+        // Each repetition starts from the pin: restore before running, so n=3
+        // means three independent takes, not one take plus two echoes.
+        let workdir = t.repo;
+        let pinSha: string | undefined;
+        if (pinnedDir) {
+          workdir = pinnedDir;
+          const reset = resetPinned(pinnedDir, join(repoRoot(), "suite", "work"));
+          if (!reset.ok) {
+            console.error(`SKIP ${t.id}: ${reset.note}`);
+            break;
+          }
+          pinSha = headSha(pinnedDir);
+        }
 
       const before = readLedger().length;
       const prompt = t.prompt.replace(/"/g, "'");
@@ -638,6 +641,7 @@ function runTasks(): Promise<void> {
         ts: new Date().toISOString(),
         mode: "tasks",
         task: t.id,
+        rep,
         family: t.family,
         role: t.role,
         model,
@@ -663,13 +667,14 @@ function runTasks(): Promise<void> {
       writeFileSync(file, JSON.stringify(result, null, 2), "utf8");
       writeFileSync(file.replace(/\.json$/, ".events.jsonl"), raw, "utf8");
       console.log(
-        `task ${t.id}: ${durationMs}ms  toolCalls=${toolCalls}  score=${sc.score ?? "-"}  value=${valueUsd !== undefined ? `$${valueUsd.toFixed(4)} (${valueSource}${offPeak ? ", off-peak" : ""})` : "n/a"}  routes=${routes.length}  events=${events.length}  -> ${file}`,
+        `task ${t.id}${repeat > 1 ? ` #${rep}` : ""}: ${durationMs}ms  toolCalls=${toolCalls}  score=${sc.score ?? "-"}  value=${valueUsd !== undefined ? `$${valueUsd.toFixed(4)} (${valueSource}${offPeak ? ", off-peak" : ""})` : "n/a"}  routes=${routes.length}  events=${events.length}  -> ${file}`,
       );
       if (sc.checks.length) {
         console.log(`  score ${sc.score}: ${sc.detail}`);
       }
+      } // rep
     }
-    console.log(`tasks: done (${tasks.length} task(s))`);
+    console.log(`tasks: done (${tasks.length} task(s), ${repeat} repeat(s))`);
   })().then(
     () => undefined,
     (err: unknown) => {
@@ -743,7 +748,7 @@ async function main(): Promise<void> {
   else {
     console.log("usage: npm run suite -- <mode>");
     console.log("  judged [--filter <tag>] [--limit N] [--posture strict|balanced|open|audit] [--judge-all] [--judge [<provider>/]<id>]");
-    console.log("  tasks  [--id <taskId>] [--model <ref>]");
+    console.log("  tasks  [--id <taskId>] [--model <ref>] [--repeat N]");
     console.log("  drift");
     if (mode !== "help") process.exitCode = 1;
   }

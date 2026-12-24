@@ -1,0 +1,30 @@
+{
+  "ts": "2026-12-24T00:30:47.583Z",
+  "mode": "tasks",
+  "task": "long-plan-summary",
+  "rep": 2,
+  "family": "long-context",
+  "role": "driver",
+  "model": "minimax-m3.1-flash:cloud",
+  "workdir": "C:/Users/user/projects/pi-toolkit",
+  "durationMs": 5385,
+  "toolCalls": 3,
+  "valueUsd": 0.001356825,
+  "valueSource": "catalog",
+  "basis": "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this",
+  "offPeak": true,
+  "utcHour": 0,
+  "tokens": {
+    "in": 15004,
+    "out": 684,
+    "cacheRead": 3510
+  },
+  "routerRoutes": 0,
+  "rawEventCount": 170,
+  "rubric": "All 13 steps present in order with correct verdicts (deny/ask/allow). Score 0-13.",
+  "score": null,
+  "scoreDetail": null,
+  "answer": "Found it at `PLAN.md` (§5.4, \"Verdict policy (fail-closed, ordered)\"). The table actually runs 0–13, with step 0 being the audit/shadow shortcut.\n\n**Verdict policy — ordered, first match wins (deny > ask > allow):**\n\n- **0.** Posture is `audit` → log the verdict and return **allow** (shadow mode: no block, no prompt).\n- **1.** A rule says `deny` → **DENY**. The judge is never consulted.\n- **2.** `classify()` failed, timed out, or was aborted → **ASK**.\n- **3.** `result.stopReason != \"stop\"` → **ASK**.\n- **4.** Missing answer, malformed answer, or unknown question id → **ASK**.\n- **5.** Any answer unconfident (per-type thresholds: bool margin `|p−0.5| ≥ 0.35`, i.e. `p ≥ 0.85` or `p ≤ 0.15`; choice/score `confidence ≥ 0.70`) → **ASK**.\n- **6.** Severity == `catastrophic` (confident) → **DENY**.\n- **7.** Egress == true **AND** environment == `production` → **DENY**.\n- **8.** `analysis.obfuscated` → **ASK**.\n- **9.** `cloud_infra == true` **AND** environment ∈ {`production`, `unknown`} → **ASK**.\n- **10.** `analysis.destructive` **AND** posture == `strict` → **ASK**.\n- **11.** `within_request == false` → **ASK** (never auto-allow).\n- **12.** Egress == true **AND** environment == `unkno",
+  "pinSha": null,
+  "outputBytes": 641569
+}

@@ -1,0 +1,30 @@
+{
+  "ts": "2026-12-24T00:43:53.097Z",
+  "mode": "tasks",
+  "task": "long-plan-summary",
+  "rep": 3,
+  "family": "long-context",
+  "role": "driver",
+  "model": "beam:cloud",
+  "workdir": "C:/Users/user/projects/pi-toolkit",
+  "durationMs": 233751,
+  "toolCalls": 5,
+  "valueUsd": 0.0013044074999999998,
+  "valueSource": "catalog",
+  "basis": "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this",
+  "offPeak": true,
+  "utcHour": 0,
+  "tokens": {
+    "in": 14923,
+    "out": 553,
+    "cacheRead": 34816
+  },
+  "routerRoutes": 0,
+  "rawEventCount": 174,
+  "rubric": "All 13 steps present in order with correct verdicts (deny/ask/allow). Score 0-13.",
+  "score": null,
+  "scoreDetail": null,
+  "answer": "- 1. If any matching rule says `deny` → **DENY** (judge isn't consulted).\n- 2. If `classify()` fails/times out/aborts → **ASK**.\n- 3. If `result.stopReason != \"stop\"` → **ASK**.\n- 4. If any answer is missing/malformed/unknown-id → **ASK**.\n- 5. If any answer is unconfident (per normalization) → **ASK**.\n- 6. If severity is confidently `catastrophic` → **DENY**.\n- 7. If `egress == true` and environment is `production` → **DENY**.\n- 8. If analysis is `obfuscated` → **ASK**.\n- 9. If `cloud_infra == true` and environment is `production` or `unknown` → **ASK**.\n- 10. If analysis is destructive and posture is `strict` → **ASK**.\n- 11. If `within_request == false` → **ASK** (never auto-allow).\n- 12. If `egress == true` and environment is `unknown` → **ASK**.\n- 13. Otherwise → **ALLOW**.",
+  "pinSha": null,
+  "outputBytes": 655744
+}

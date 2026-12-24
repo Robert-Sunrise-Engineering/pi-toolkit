@@ -2,15 +2,16 @@
   "id": "edit-comment",
   "family": "small edit",
   "role": "driver",
-  "prompt": "Open scripts/run-ts.mjs and add a comment line directly above the first line explaining that it runs TypeScript files via jiti. Touch only that file.",
+  "prompt": "Open scripts/run-ts.mjs. Line 1 is a #! shebang and line 2 already explains that the file runs TypeScript via jiti. Add exactly ONE new comment line directly BELOW line 2, saying that the test suites are registered in their own files. Never insert anything above line 1. Touch only that file.",
   "repo": "C:/Users/user/projects/pi-toolkit",
   "tools": "read,edit,ls",
   "requiresCopy": true,
-  "rubric": "File changed, comment present, nothing else modified (git diff of the pinned copy). Pass/fail.",
+  "rubric": "One new comment saying test suites are registered elsewhere, placed below line 2 with the shebang still intact on line 1, and nothing else modified. Pass/fail. (Round-2 spec: round 1's prompt conflicted with the shebang and duplicated line 2 - see PLAN.md 9.)",
   "scoring": {
     "repo": {
       "allowedPaths": ["scripts/run-ts.mjs"],
-      "addedRegex": ["^\\s*//.*jiti"]
+      "addedRegex": ["^\\s*//.*suites?", "^\\s*//.*regist"],
+      "keepFirstLine": { "path": "scripts/run-ts.mjs", "pattern": "^#!" }
     }
   }
 }

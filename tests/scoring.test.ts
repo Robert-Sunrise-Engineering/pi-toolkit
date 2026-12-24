@@ -76,6 +76,36 @@ describe("applyScoring - pinned-copy repo checks", () => {
     assert.equal(r.score, 0);
     assert.ok(r.detail.includes("no pinned-copy state"), r.detail);
   });
+
+  it("keepFirstLine: a comment pushed above the shebang fails (round-1 hazard)", () => {
+    const s = {
+      repo: {
+        allowedPaths: ["scripts/run-ts.mjs"],
+        addedRegex: ["^\\s*//.*suites?", "^\\s*//.*regist"],
+        keepFirstLine: { path: "scripts/run-ts.mjs", pattern: "^#!" },
+      },
+    };
+    // Safe edit: shebang still line 1, new suites comment added below.
+    const good = applyScoring(s, "", {
+      paths: ["scripts/run-ts.mjs"],
+      addedLines: ["+// Test suites register themselves in their own files."],
+      firstLines: { "scripts/run-ts.mjs": "#!/usr/bin/env node" },
+    });
+    assert.equal(good.score, 1, good.detail);
+
+    // Hazard: comment inserted ABOVE the shebang - first line is now a comment.
+    const broke = applyScoring(s, "", {
+      paths: ["scripts/run-ts.mjs"],
+      addedLines: ["+// Test suites register themselves in their own files."],
+      firstLines: { "scripts/run-ts.mjs": "// Test suites register themselves in their own files." },
+    });
+    assert.equal(broke.score, 0);
+    assert.ok(broke.detail.includes("first line is:"), broke.detail);
+
+    // Unchanged file: first line cannot have moved - guard passes trivially.
+    const untouched = applyScoring(s, "", { paths: [], addedLines: [] });
+    assert.ok(untouched.detail.includes("file unchanged") || untouched.detail.includes("nothing was edited"), untouched.detail);
+  });
 });
 
 describe("inspectRepo / resetPinned / headSha", () => {
@@ -96,13 +126,15 @@ describe("inspectRepo / resetPinned / headSha", () => {
     assert.ok(sha && /^[0-9a-f]{40}$/.test(sha), `got ${sha}`);
   });
 
-  it("inspectRepo reports changed paths and added lines", () => {
+  it("inspectRepo reports changed paths, added lines and first lines", () => {
     appendFileSync(join(root, "a.txt"), "three\n");
     writeFileSync(join(root, "b.txt"), "new\n");
     const state = inspectRepo(root);
     assert.ok(state);
     assert.deepEqual(state!.paths, ["a.txt", "b.txt"]);
     assert.ok(state!.addedLines.includes("+three"), JSON.stringify(state!.addedLines));
+    assert.equal(state!.firstLines?.["a.txt"], "one", "unchanged first line must be captured for shebang guards");
+    assert.equal(state!.firstLines?.["b.txt"], "new");
   });
 
   it("resetPinned restores the pin (under an allowed root only)", () => {
