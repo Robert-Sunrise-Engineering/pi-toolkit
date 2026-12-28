@@ -641,7 +641,7 @@ string (never follow scripts on disk).
         "name": "Clef 2 (Ollama Cloud)",
         "api": "typesafe-system-one",
         "input": ["text"],
-        "contextWindow": 32768,
+        "contextWindow": 65536,
         "cost": { "input": 0.24, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
       }]
     }

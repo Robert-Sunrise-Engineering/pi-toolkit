@@ -4,11 +4,15 @@
 Last session ended **2026-12-24** at commit `e4c3617` — clean tree, 183 tests green.
 **2026-12-28 addendum:** drift presence rewired to the keyless cloud catalog + pinned-tag
 `resolvedId` handling + plan-terms sampling-gap fix (see Gotchas) — **194 tests green**.
+**2026-12-28 later:** the `CONTEXT CHANGED` false alarm on every `session_start` fixed — the
+contextWindow snapshot must record pi's registry / daemon `model_info` value (1048576, not the
+rounded "1M" label), judge declarations corrected to 64k, in-pi reports now show `presence:` —
+**195 tests green**.
 
 ## Verify in 30 seconds
 
 ```powershell
-npm test                        # expect 194 pass
+npm test                        # expect 195 pass
 git log --oneline -8            # history below e4c3617 is all prior work
 npm run suite -- drift          # quota lines + price source; also records a quota sample
 ```
@@ -74,6 +78,13 @@ gated, nothing blocks on code.
   resolves through the pin as status `PINNED`; record it as `catalog.<model>.resolvedId` in
   roles.json. A moved pin = model version change under a stable id → drift fires `pin moved`,
   **re-run the judged set** (same rule as any judge swap).
+- **`contextWindow` snapshots record pi's registry / daemon `model_info` value, NOT the rounded
+  ollama.com label** (fixed 2026-12-28): the site says "1M" where the registry says `1048576`
+  (and "976K" where minimax-m3.1-flash actually runs `1000000`), so a label-sourced snapshot fired
+  `CONTEXT CHANGED` on **every `session_start`** while the suite path (no registry entries →
+  comparison skipped) stayed silent — **verify drift fixes on both paths**. Judges `clef-2`/`clef`
+  are 64k (`65536`); `config/models.json` once declared `32768` (understated 2×) — registry and
+  snapshot must agree or drift cries wolf.
 - **Suite flags:** `tasks [--id --model --repeat N]`, `judged [--judge <id>] [--judge-all]
   [--posture] [--filter --limit]`, `drift`. `--judge-all` = Q1 shadow; overrides disable
   fallbacks on purpose.
@@ -89,6 +100,9 @@ gated, nothing blocks on code.
 
 - `~/.pi/agent/pi-toolkit/balance-history.jsonl` — quota snapshots (currently clustered within
   minutes; needs spread), `prices.json` (24h), `drift.json`, `session-state.json`
+- `~/.pi/agent/models.json` — decision-model declarations (merged by `scripts/install.ps1`,
+  **never overwritten**): hand-edited `contextWindow` 32768 → 65536 (2026-12-28) to match the
+  daemon's `model_info`; keep in sync with `config/models.json` **by hand**
 - `~/.pi/agent/policy-ledger.jsonl` — gate decisions (audit/shadow entries only so far)
 - `suite/work/edit-comment` — pinned clone at `dc0a7bc` (runner resets it every rep)
 - Gate config: `config/policy.json` (posture **audit**, thresholds 0.7/0.2 confirmed optimal)
