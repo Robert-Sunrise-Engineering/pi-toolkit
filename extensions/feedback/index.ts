@@ -84,8 +84,13 @@ function accumulateValue(message: {
   }
 }
 
-/** Collect live catalog entries for every provider any role references. */
-async function liveEntries(ctx: ExtensionContext): Promise<LiveEntry[]> {
+/**
+ * Collect live catalog entries for every provider any role references, plus
+ * the catalog's provenance string (the report's `presence:` line - it was
+ * dropped here before, so in-pi reports showed no presence source while the
+ * suite path did).
+ */
+async function liveEntries(ctx: ExtensionContext): Promise<{ entries: LiveEntry[]; presenceSource?: string }> {
   const roles = loadRoles();
   const providers = new Set<string>(["ollama"]);
   const judge = roles.roles?.judge;
@@ -129,12 +134,18 @@ async function liveEntries(ctx: ExtensionContext): Promise<LiveEntry[]> {
   // this, presence degrades to pi's local view and alive cloud models read
   // MISSING - see catalog.ts.
   const merged = await buildLiveCatalog({ registry: out });
-  return merged?.entries ?? out;
+  // Defensive fallback: buildLiveCatalog returns undefined only when every
+  // source is unreachable AND the registry list is empty (catalog.ts), so this
+  // is normally an empty list - drift then reports MISSING rows (fail loud,
+  // never a silent "no drift"). It exists so that if that contract ever
+  // changes, we keep the registry view (source undefined = cloud to drift)
+  // instead of losing presence entirely.
+  return { entries: merged?.entries ?? out, presenceSource: merged?.presenceSource };
 }
 
 async function runDrift(ctx: ExtensionContext, priceTimeoutMs = 5000): Promise<DriftReport> {
   const roles = loadRoles();
-  const live = await liveEntries(ctx);
+  const { entries: live, presenceSource } = await liveEntries(ctx);
   // Independent price source (ollama.com, cached 24h) - the registry alone
   // cannot see a price change (it reports 0 for every Ollama model).
   const prices = await loadLivePrices({ timeoutMs: priceTimeoutMs });
@@ -153,6 +164,7 @@ async function runDrift(ctx: ExtensionContext, priceTimeoutMs = 5000): Promise<D
   const report = computeDrift(roles, live, {
     livePrices: prices.prices,
     priceSource: prices.source,
+    presenceSource,
     spendRows: spend.rows,
     spendSource: spend.source,
     spendContext: spend.context,
