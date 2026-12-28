@@ -404,7 +404,8 @@ export function formatOffPeakMetering(m: OffPeakMetering): string[] {
 
 export interface PlanRow {
   kind: "session-cadence" | "weekly-cadence" | "cash";
-  status: "ok" | "PLAN CHANGED" | "CASH STARTED";
+  /** `unverified` = the gap spans days with no snapshots, so a cadence deviation cannot be distinguished from missed sampling - never an alarm. */
+  status: "ok" | "unverified" | "PLAN CHANGED" | "CASH STARTED";
   detail: string;
 }
 
@@ -422,12 +423,25 @@ function distinctResets(history: QuotaSnapshot[], pick: (s: QuotaSnapshot) => st
   return [...set].sort((a, b) => Date.parse(a) - Date.parse(b));
 }
 
+/** Distinct UTC days holding at least one snapshot strictly inside (t0, t1). */
+function sampledDaysBetween(history: QuotaSnapshot[], t0: number, t1: number): number {
+  const days = new Set<string>();
+  for (const s of history) {
+    const t = Date.parse(s.ts);
+    if (Number.isFinite(t) && t > t0 && t < t1) days.add(s.ts.slice(0, 10));
+  }
+  return days.size;
+}
+
 /**
  * Detect changes to the allowance TERMS: reset cadence (a moved reset hour or
  * a non-multiple gap = the plan itself changed) and the cash transition (the
  * moment purchased credits start being spent). Gaps that are exact multiples
  * of the expected cadence mean we simply did not observe a boundary - noted,
- * never reported as a change.
+ * never reported as a change. A NON-multiple gap only reads as PLAN CHANGED
+ * when the window was densely sampled; with days holding no snapshots at all
+ * it is `unverified` (the Dec 24 -> 28 115h gap was an outage of sampling,
+ * not a change of terms).
  */
 export function computePlanDrift(
   history: QuotaSnapshot[],
@@ -449,6 +463,19 @@ export function computePlanDrift(
       } else if (Math.abs(gapH % expected) <= tol || Math.abs((gapH % expected) - expected) <= tol) {
         notes.push(`${label} cadence unverified across a ${Math.round(gapH)}h gap (a reset boundary was not observed)`);
       } else {
+        // Sampling gap vs real change: a hidden boundary can only live in days
+        // that hold no snapshots. Fewer sampled days than expected boundaries
+        // -> a terms change is indistinguishable from missed sampling.
+        const expectedBoundaries = Math.max(1, Math.floor(gapH / expected));
+        const sampled = sampledDaysBetween(history, Date.parse(resets[i - 1]), Date.parse(resets[i]));
+        if (gapH > expected && sampled < expectedBoundaries) {
+          rows.push({
+            kind,
+            status: "unverified",
+            detail: `${label} cadence unverified: ${Math.round(gapH)}h gap (expected ${expected}h) but only ${sampled}/${expectedBoundaries} expected boundaries fall on days with snapshots - sampling gap, not a terms change; keep sampling`,
+          });
+          return;
+        }
         rows.push({ kind, status: "PLAN CHANGED", detail: `${label} reset cadence moved: ${Math.round(gapH)}h gap between observed resets (expected ${expected}h) - your allowance terms changed; treat as the real PRICE CHANGED` });
         return;
       }
@@ -464,6 +491,13 @@ export function computePlanDrift(
   const weeklyResets = distinctResets(history, (s) => s.weekly?.resets_at);
   cadence("session-cadence", "session", sessionHours, sessionResets);
   cadence("weekly-cadence", "weekly", weeklyHours, weeklyResets);
+
+  // A reset landing at a different hour than earlier observations reads as a
+  // cadence change; surface it as a verify-at-the-next-reset note either way.
+  const sessionTod = [...new Set(sessionResets.map((r) => r.slice(11, 16)))];
+  if (sessionTod.length > 1) {
+    notes.push(`session reset time-of-day moved across observations (${sessionTod.join(" -> ")}) - confirm at the next reset before treating it as a terms change`);
+  }
 
   // Cash transition: the included allowance ran out and credits are in use.
   const firstPaid = history.findIndex((s, i) => (s.purchasedUsd ?? 0) > 0 && history.slice(0, i).some((p) => (p.purchasedUsd ?? 0) === 0));

@@ -145,6 +145,61 @@ describe("drift detection (§8.5)", () => {
     assert.equal(r.changed, false);
   });
 
+  it("a pinned cloud tag resolves as PINNED, not MISSING; resolvedId records it; a moved pin is drift", () => {
+    const pinned = liveOk.map((e) => (e.id === "deepseek-v4-pro:cloud" ? { ...e, id: "deepseek-v4-pro:0813" } : e));
+
+    const r1 = computeDrift(roles, pinned);
+    const row1 = r1.rows.find((x) => x.model.includes("deepseek-v4-pro"));
+    assert.equal(row1?.status, "PINNED", row1?.detail);
+    assert.ok(row1?.detail?.includes("deepseek-v4-pro:0813"), row1?.detail);
+    assert.equal(r1.changed, true, "an unrecorded pin is drift worth reviewing");
+
+    const recorded: RolesFile = {
+      ...roles,
+      catalog: {
+        ...roles.catalog!,
+        "ollama/deepseek-v4-pro:cloud": { ...roles.catalog!["ollama/deepseek-v4-pro:cloud"], resolvedId: "deepseek-v4-pro:0813" },
+      },
+    };
+    const r2 = computeDrift(recorded, pinned);
+    assert.equal(r2.rows.find((x) => x.model.includes("deepseek-v4-pro"))?.status, "ok");
+    assert.equal(r2.changed, false);
+
+    const moved = computeDrift(
+      recorded,
+      pinned.map((e) => (e.id === "deepseek-v4-pro:0813" ? { ...e, id: "deepseek-v4-pro:0901" } : e)),
+    );
+    const row3 = moved.rows.find((x) => x.model.includes("deepseek-v4-pro"));
+    assert.equal(row3?.status, "PINNED");
+    assert.ok(row3?.detail?.includes("pin moved"), row3?.detail);
+    assert.ok(row3?.detail?.includes("re-run the judged set"), row3?.detail);
+  });
+
+  it("a tagged ref never matches a different tag of the same base (gpt-oss:120b vs :20b)", () => {
+    const r = computeDrift(roles, [...liveOk, { provider: "ollama", id: "gpt-oss:20b" }]);
+    assert.deepEqual(r.newUnassigned, ["ollama/gpt-oss:20b"], "a different size is genuinely new");
+    const r2 = computeDrift(
+      { ...roles, roles: { ...roles.roles, scout: { model: "ollama/gpt-oss:120b:cloud" } } },
+      [{ provider: "ollama", id: "gpt-oss:20b" }],
+    );
+    assert.equal(r2.rows.find((x) => x.model.includes("gpt-oss"))?.status, "MISSING", ":120b must not resolve through :20b");
+  });
+
+  it("local pulls and registry views are never 'new in catalog'; a local copy still answers presence", () => {
+    const live: LiveEntry[] = [
+      ...liveOk,
+      { provider: "ollama", id: "gemma4:12b", source: "local", pulled: true },
+      { provider: "ollama", id: "gpt-oss:120b-cloud", source: "registry" },
+      { provider: "ollama", id: "deepseek-v4-pro:0901" }, // pinned variant of an assigned base
+    ];
+    const r = computeDrift(roles, live);
+    assert.deepEqual(r.newUnassigned, []);
+    assert.deepEqual(r.pulledLocal, ["gemma4:12b"]);
+
+    const degraded = computeDrift(roles, [{ provider: "ollama", id: "mimo-v2.6-flash:cloud", source: "local" }]);
+    assert.equal(degraded.rows.find((x) => x.model.includes("mimo"))?.status, "ok", "cloud down: local copy still counts");
+  });
+
   it("formats the §8.5 report", () => {
     const r = computeDrift(roles, liveOk.filter((e) => e.id !== "mistral-large-4:cloud"));
     const text = formatDrift(r);

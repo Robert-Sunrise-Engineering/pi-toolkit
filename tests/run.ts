@@ -10,6 +10,7 @@ import "./verdict.test.ts";
 import "./roles.test.ts";
 import "./feedback.test.ts";
 import "./pricing.test.ts";
+import "./catalog.test.ts";
 import "./spend.test.ts";
 import "./quota.test.ts";
 import "./scoring.test.ts";

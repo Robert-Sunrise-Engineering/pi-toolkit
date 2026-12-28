@@ -1,12 +1,14 @@
 # NEXT.md — session handoff
 
 **Read this first next session.** `PLAN.md` is the design; this is the state.
-Last session ended **2026-12-24** at commit `e4c3617` — clean tree, **183 tests green**.
+Last session ended **2026-12-24** at commit `e4c3617` — clean tree, 183 tests green.
+**2026-12-28 addendum:** drift presence rewired to the keyless cloud catalog + pinned-tag
+`resolvedId` handling + plan-terms sampling-gap fix (see Gotchas) — **194 tests green**.
 
 ## Verify in 30 seconds
 
 ```powershell
-npm test                        # expect 183 pass
+npm test                        # expect 194 pass
 git log --oneline -8            # history below e4c3617 is all prior work
 npm run suite -- drift          # quota lines + price source; also records a quota sample
 ```
@@ -40,7 +42,7 @@ gated, nothing blocks on code.
    | `session burn` | ≥3 snapshots in the current window spanning ≥15 min (spread-out, not back-to-back) |
    | `value/quotum` | ≥2 same-session intervals ≥0.5pp — **accumulator starts on the NEXT pi session** (this session predates the `message_end` handler) |
    | `H6a off-peak metering` | intervals with contrasting on/off-peak mixes (one run inside 12:00–18:00 UTC + one overnight); current collinear data → `no-contrast` by design |
-   | `plan terms` | snapshots spanning a session reset (first boundary 01:00Z) |
+   | `plan terms` | a densely sampled reset boundary (sparse gaps now report `unverified`, not PLAN CHANGED); open question: session reset hour moved 01:00Z → 20:00Z — confirm at the next boundary |
    | quota `RISK` | projected time-to-zero < time-to-reset (the actual alarm) |
 4. **Optional, cheap:** set `OLLAMA_API_KEY` → spend cross-check derives effective prices from
    actual charges (gateway itself stays counts-only); grow the judged set toward 200 for the §9.6
@@ -60,6 +62,18 @@ gated, nothing blocks on code.
 - **No public price-list API** (verified in `docs/openapi.yaml`); list prices come from scraping
   `https://ollama.com/pricing` (cached 24h in `~/.pi/agent/pi-toolkit/prices.json`); `cost 0`
   from a provider means *unknown*, never *free* (false-alarm lesson in commit `8023845`).
+- **Presence source** (fixed 2026-12-28): `https://ollama.com/api/tags` answers **keyless** with
+  the authoritative cloud catalog (bare ids); the local daemon's `:11434/api/tags` lists only
+  *pulled aliases* (`x:cloud`, sometimes `x-cloud`). Checking only the pulled list made
+  alive-and-well beam/mistral-large-4/clef read MISSING for weeks. Drift now merges cloud +
+  pulled (and pi's registry in-pi) and normalizes ids on both sides (`normalizeModelKey` strips
+  provider, `:cloud`, `-cloud`).
+- **Ollama pins some models to version tags** (`deepseek-v4-pro:0813`, `clef-2:35b-a3b`,
+  `clef:27b`, `deepseek-v4.1-flash:1017`/`:1214`): the unpinned id silently disappears from the
+  catalog while everything keeps working (gateway usage lands on the pin). An unpinned role ref
+  resolves through the pin as status `PINNED`; record it as `catalog.<model>.resolvedId` in
+  roles.json. A moved pin = model version change under a stable id → drift fires `pin moved`,
+  **re-run the judged set** (same rule as any judge swap).
 - **Suite flags:** `tasks [--id --model --repeat N]`, `judged [--judge <id>] [--judge-all]
   [--posture] [--filter --limit]`, `drift`. `--judge-all` = Q1 shadow; overrides disable
   fallbacks on purpose.

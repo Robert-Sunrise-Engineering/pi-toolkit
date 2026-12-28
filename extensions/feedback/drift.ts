@@ -2,9 +2,12 @@
  * Model drift detection (PLAN.md §8.2, M6): compare the roles.json catalog
  * snapshot against the live catalog and propose - never auto-swap.
  *
- * Flags: role model missing, price changed, context window changed, and new
- * unassigned models. Pure module: pi's registry output is passed in as plain
- * entries, so tests and the suite harness can drive it.
+ * Flags: role model missing, a pinned version tag (PINNED), price changed,
+ * context window changed, and new unassigned models. Pure module: pi's
+ * registry output is passed in as plain entries, so tests and the suite
+ * harness can drive it. Presence matching is id-scheme-insensitive via
+ * pricing.ts normalizeModelKey (provider prefix, `:cloud`/`-cloud` aliases,
+ * pinned tags) - exact-id matching silently misses Ollama's pinned ids.
  *
  * Price sources, in order (see feedback/pricing.ts for WHY the registry alone
  * cannot fire this alarm):
@@ -16,6 +19,7 @@
  */
 
 import type { RolesFile } from "../router/roles.ts";
+import { normalizeModelKey } from "./pricing.ts";
 
 export interface LiveEntry {
   provider: string;
@@ -23,12 +27,16 @@ export interface LiveEntry {
   contextWindow?: number;
   input?: number;
   output?: number;
+  /** Where this entry was observed. Undefined = treat as cloud (test fixtures, older callers). */
+  source?: "cloud" | "local" | "registry";
+  /** The local daemon has this model pulled (annotation, never drift). */
+  pulled?: boolean;
 }
 
 export interface DriftRow {
   role: string;
   model: string;
-  status: "ok" | "MISSING" | "PRICE CHANGED" | "CONTEXT CHANGED";
+  status: "ok" | "MISSING" | "PINNED" | "PRICE CHANGED" | "CONTEXT CHANGED";
   detail?: string;
 }
 
@@ -46,6 +54,10 @@ export interface DriftReport {
   priceCheckSkipped?: number;
   /** Where the live prices came from, e.g. "https://ollama.com/pricing (cached ...)". */
   priceSource?: string;
+  /** Where presence came from, e.g. "https://ollama.com/api/tags (30 models) + local pulled aliases (7)". */
+  presenceSource?: string;
+  /** Models the local daemon has pulled (the "pulled locally" annotation). */
+  pulledLocal?: string[];
   /**
    * Optional spend cross-check (extensions/feedback/spend.ts): effective
    * input prices derived from ollama.com/api/usage vs the snapshot. Set only
@@ -62,15 +74,66 @@ function splitRef(ref: string): { provider: string; id: string } {
   return i > 0 ? { provider: ref.slice(0, i), id: ref.slice(i + 1) } : { provider: "", id: ref };
 }
 
-function findLive(live: LiveEntry[], provider: string, id: string): LiveEntry | undefined {
-  return live.find((e) => e.id === id && (!provider || e.provider === provider)) ?? live.find((e) => e.id === id);
-}
-
 const MONEY = (n: number | undefined) => (typeof n === "number" ? `$${n.toFixed(3)}` : "?");
 
-/** "ollama/x:cloud" / "cloud/x" / "x" all compare as "x" (two Ollama id schemes). */
-function normalizeModelKey(id: string): string {
-  return id.replace(/^[^/]+\//, "").replace(/^cloud\//, "").replace(/:cloud$/, "");
+/** A live entry that answers for a role's model ref. */
+interface LiveMatch {
+  entry: LiveEntry;
+  /** The cloud catalog serves this ref only under a pinned version tag. */
+  pinned: boolean;
+  /** Other pinned variants present alongside `entry.id`. */
+  variants?: string[];
+}
+
+function pickExact(list: LiveEntry[], provider: string, id: string): LiveEntry | undefined {
+  const n = normalizeModelKey(id);
+  return list.find((e) => e.provider === provider && normalizeModelKey(e.id) === n) ?? list.find((e) => normalizeModelKey(e.id) === n);
+}
+
+/** Authoritative cloud id first; registry/local metadata (contextWindow, cost) merged in. */
+function enrich(cloud: LiveEntry, meta?: LiveEntry): LiveEntry {
+  if (!meta || meta === cloud) return cloud;
+  return {
+    ...cloud,
+    contextWindow: cloud.contextWindow ?? meta.contextWindow,
+    input: cloud.input ?? meta.input,
+    output: cloud.output ?? meta.output,
+    ...(cloud.pulled || meta.pulled ? { pulled: true } : {}),
+  };
+}
+
+/**
+ * Resolve a role ref against the live catalog. Matching is id-scheme-insensitive
+ * (provider prefix, `:cloud` / `-cloud` aliases - normalizeModelKey). Order:
+ *   1. cloud exact  - present on the cloud catalog as-is.
+ *   2. cloud pinned - an untagged ref served under a version tag
+ *      ("deepseek-v4-pro" -> "deepseek-v4-pro:0813"). Untagged refs only, so
+ *      "gpt-oss:120b" can never match "gpt-oss:20b". Reported as PINNED until
+ *      roles.json records the pin as catalog.resolvedId.
+ *   3. local/registry exact - the daemon still serves a local copy (or the
+ *      cloud catalog was unreachable), so the model works regardless.
+ */
+function findLive(live: LiveEntry[], provider: string, id: string): LiveMatch | undefined {
+  const n = normalizeModelKey(id);
+  const isCloud = (e: LiveEntry) => (e.source ?? "cloud") === "cloud";
+  const cloud = live.filter(isCloud);
+  const localExact = pickExact(live, provider, id);
+
+  const cloudExact = pickExact(cloud, provider, id);
+  if (cloudExact) return { entry: enrich(cloudExact, localExact), pinned: false };
+
+  if (!n.includes(":")) {
+    const pins = cloud.filter((e) => normalizeModelKey(e.id).split(":")[0] === n);
+    if (pins.length > 0) {
+      return {
+        entry: enrich(pins[0], localExact),
+        pinned: true,
+        ...(pins.length > 1 ? { variants: pins.slice(1).map((e) => e.id) } : {}),
+      };
+    }
+  }
+  if (localExact) return { entry: localExact, pinned: false };
+  return undefined;
 }
 
 export interface DriftOptions {
@@ -78,6 +141,8 @@ export interface DriftOptions {
   livePrices?: Record<string, { input: number; output?: number }>;
   /** Provenance string for PRICE CHANGED details. */
   priceSource?: string;
+  /** Provenance string for the presence check (cloud catalog vs pulled list). */
+  presenceSource?: string;
   /** Spend cross-check result (from feedback/spend.ts); shown as its own section. */
   spendRows?: DriftReport["spendRows"];
   spendSource?: string;
@@ -130,18 +195,35 @@ export function computeDrift(roles: RolesFile, live: LiveEntry[], opts: DriftOpt
         continue;
       }
 
+      // Pinned tag: the cloud catalog serves this ref only under a version
+      // pin. First sighting or a moved pin is drift worth recording - a pin
+      // move is a model version change under a stable id (re-run the judged
+      // set after updating resolvedId).
+      if (found.pinned && snap?.resolvedId !== found.entry.id) {
+        const variants = found.variants?.length ? ` (also present: ${found.variants.join(", ")})` : "";
+        rows.push({
+          role: roleName,
+          model: ref,
+          status: "PINNED",
+          detail: snap?.resolvedId
+            ? `${id} pin moved ${snap.resolvedId} -> ${found.entry.id} - model version changed under the same id; re-run the judged set and update roles.json${variants}`
+            : `${id} is served as ${found.entry.id} (pinned tag) - record it in roles.json as catalog resolvedId${variants}`,
+        });
+        continue;
+      }
+
       // 2. Registry fallback price, only when no published price was available
       //    and the provider actually reports one (0 = "unknown", not "free").
-      const registryPriced = typeof found.input === "number" && found.input > 0;
+      const registryPriced = typeof found.entry.input === "number" && found.entry.input > 0;
       if (!published && snap && typeof snap.input === "number" && snap.input > 0) {
         if (registryPriced) {
-          const outputChanged = typeof snap.output === "number" && typeof found.output === "number" && snap.output !== found.output;
-          if (snap.input !== found.input || outputChanged) {
+          const outputChanged = typeof snap.output === "number" && typeof found.entry.output === "number" && snap.output !== found.entry.output;
+          if (snap.input !== found.entry.input || outputChanged) {
             rows.push({
               role: roleName,
               model: ref,
               status: "PRICE CHANGED",
-              detail: `${MONEY(snap.input)} -> ${MONEY(found.input)} per 1M input (model registry; value model in the ledger/suite is now wrong)`,
+              detail: `${MONEY(snap.input)} -> ${MONEY(found.entry.input)} per 1M input (model registry; value model in the ledger/suite is now wrong)`,
             });
             continue;
           }
@@ -149,12 +231,12 @@ export function computeDrift(roles: RolesFile, live: LiveEntry[], opts: DriftOpt
           priceCheckSkipped++;
         }
       }
-      if (snap && typeof snap.contextWindow === "number" && typeof found.contextWindow === "number" && snap.contextWindow !== found.contextWindow) {
+      if (snap && typeof snap.contextWindow === "number" && typeof found.entry.contextWindow === "number" && snap.contextWindow !== found.entry.contextWindow) {
         rows.push({
           role: roleName,
           model: ref,
           status: "CONTEXT CHANGED",
-          detail: `${snap.contextWindow} -> ${found.contextWindow} (long sessions may compact differently)`,
+          detail: `${snap.contextWindow} -> ${found.entry.contextWindow} (long sessions may compact differently)`,
         });
         continue;
       }
@@ -162,10 +244,34 @@ export function computeDrift(roles: RolesFile, live: LiveEntry[], opts: DriftOpt
     }
   }
 
+  const assignedNorm = new Set<string>();
+  const assignedBase = new Set<string>();
+  const addAssigned = (raw: string): void => {
+    const n = normalizeModelKey(raw);
+    assignedNorm.add(n);
+    if (!n.includes(":")) assignedBase.add(n);
+  };
+  for (const id of assignedIds) addAssigned(id);
+  for (const k of Object.keys(snapshot)) addAssigned(splitRef(k).id);
+  for (const c of Object.values(snapshot)) if (c.resolvedId) assignedNorm.add(normalizeModelKey(c.resolvedId));
+
+  // "New" = on the cloud catalog, not a local pull or a registry view, and
+  // not covered by an assigned id - including pinned variants of an untagged
+  // assigned base (deepseek-v4.1-flash:1017 belongs to deepseek-v4.1-flash),
+  // while a different size under a tagged base (gpt-oss:20b vs gpt-oss:120b)
+  // stays genuinely new.
   const newUnassigned = live
-    .filter((e) => !assignedIds.has(e.id) && !(e.id in snapshot) && !Object.keys(snapshot).some((k) => splitRef(k).id === e.id))
+    .filter((e) => (e.source ?? "cloud") === "cloud")
+    .filter((e) => {
+      const n = normalizeModelKey(e.id);
+      if (assignedNorm.has(n)) return false;
+      if (assignedBase.has(n.split(":")[0])) return false;
+      return true;
+    })
     .map((e) => `${e.provider}/${e.id}`)
     .sort();
+
+  const pulledLocal = live.filter((e) => e.pulled).map((e) => e.id).sort();
 
   return {
     ts: new Date().toISOString(),
@@ -175,6 +281,8 @@ export function computeDrift(roles: RolesFile, live: LiveEntry[], opts: DriftOpt
       rows.some((r) => r.status !== "ok") || (opts.spendRows ?? []).some((r) => r.status === "SPEND DRIFT"),
     ...(priceCheckSkipped > 0 ? { priceCheckSkipped } : {}),
     ...(opts.priceSource ? { priceSource: opts.priceSource } : {}),
+    ...(opts.presenceSource ? { presenceSource: opts.presenceSource } : {}),
+    ...(pulledLocal.length ? { pulledLocal } : {}),
     ...(opts.spendRows && opts.spendRows.length ? { spendRows: opts.spendRows } : {}),
     ...(opts.spendSource ? { spendSource: opts.spendSource } : {}),
     ...(opts.spendContext && opts.spendContext.length ? { spendContext: opts.spendContext } : {}),
@@ -196,6 +304,8 @@ export function formatDrift(report: DriftReport): string {
         ]
       : []),
     ...(report.priceSource ? [`price source: ${report.priceSource}`] : []),
+    ...(report.presenceSource ? [`presence: ${report.presenceSource}`] : []),
+    ...(report.pulledLocal?.length ? [`pulled locally: ${report.pulledLocal.join(", ")}`] : []),
     ...(report.spendSource
       ? [
           "",

@@ -349,6 +349,28 @@ describe("computePlanDrift", () => {
     assert.ok(d.note?.includes("48h gap"), d.note);
   });
 
+  it("a long gap over unsampled days is 'unverified', not PLAN CHANGED (Dec 24 -> 28 outage of sampling)", () => {
+    const d = computePlanDrift([
+      w("2026-12-23T20:00:00Z", "2026-12-24T01:00:00Z"),
+      w("2026-12-28T17:00:00Z", "2026-12-28T20:00:00Z"), // 115h; only Dec 28 has a snapshot inside
+    ]);
+    assert.equal(d.rows.some((r) => r.status === "PLAN CHANGED"), false, "a sampling gap must never alarm");
+    const row = d.rows.find((r) => r.status === "unverified");
+    assert.ok(row?.detail.includes("115h gap"), row?.detail);
+    assert.ok(row?.detail.includes("sampling gap"), row?.detail);
+    assert.ok(d.note?.includes("01:00 -> 20:00"), `reset-hour move must be surfaced as a note: ${d.note}`);
+    assert.ok(formatPlanDrift(d).some((l) => l.includes("plan terms: unverified")), formatPlanDrift(d).join(" | "));
+  });
+
+  it("a non-multiple gap on densely sampled days stays PLAN CHANGED", () => {
+    const d = computePlanDrift([
+      w("2026-12-23T20:00:00Z", "2026-12-24T01:00:00Z"),
+      w("2026-12-24T12:00:00Z", "2026-12-25T10:00:00Z"), // 33h, Dec 24 sampled inside the window
+    ]);
+    const row = d.rows.find((r) => r.status === "PLAN CHANGED");
+    assert.ok(row?.detail.includes("33h gap"), row?.detail);
+  });
+
   it("purchased credits appearing = CASH STARTED", () => {
     const d = computePlanDrift([
       w("2026-12-23T20:00:00Z", "2026-12-24T01:00:00Z", 0),

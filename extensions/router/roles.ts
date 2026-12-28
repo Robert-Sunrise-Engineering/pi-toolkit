@@ -36,6 +36,14 @@ export interface CatalogSnapshot {
   input?: number;
   cached?: number;
   output?: number;
+  /**
+   * The pinned tag the live catalog currently serves for this id when the
+   * role ref itself is unpinned ("deepseek-v4-pro" -> "deepseek-v4-pro:0813",
+   * "clef-2:cloud" -> "clef-2:35b-a3b"). Drift reports PINNED until this is
+   * recorded, and PINNED again when the pin moves - a pin move is a model
+   * version change under a stable id, so re-run the judged set (§9.6).
+   */
+  resolvedId?: string;
 }
 
 export interface RolesFile {

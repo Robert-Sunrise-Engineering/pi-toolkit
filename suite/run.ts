@@ -56,7 +56,8 @@ import {
   type WireAnswer,
 } from "../extensions/policy/judge.ts";
 import { minConfidence } from "../extensions/feedback/calibration.ts";
-import { computeDrift, formatDrift, type LiveEntry } from "../extensions/feedback/drift.ts";
+import { computeDrift, formatDrift } from "../extensions/feedback/drift.ts";
+import { buildLiveCatalog } from "../extensions/feedback/catalog.ts";
 import { loadLivePrices } from "../extensions/feedback/pricing.ts";
 import { loadSpendReport } from "../extensions/feedback/spend.ts";
 import { trackQuota } from "../extensions/feedback/quota.ts";
@@ -690,16 +691,12 @@ function runTasks(): Promise<void> {
 
 async function runDrift(): Promise<void> {
   const roles = loadRoles();
-  const live: LiveEntry[] = [];
-  try {
-    const res = await fetch("http://127.0.0.1:11434/api/tags", { signal: AbortSignal.timeout(3000) });
-    const payload = (await res.json()) as { models?: Array<{ name?: string; model?: string }> };
-    for (const m of payload.models ?? []) {
-      const name = m.name ?? m.model ?? "";
-      if (name) live.push({ provider: "ollama", id: name });
-    }
-  } catch (e) {
-    console.error(`local daemon unreachable: ${(e as Error).message}`);
+  // Presence: the cloud catalog (ollama.com/api/tags, keyless) merged with
+  // the local daemon's pulled aliases - the pulled list alone made alive-and-
+  // well cloud models read MISSING (beam, mistral-large-4).
+  const catalog = await buildLiveCatalog();
+  if (!catalog) {
+    console.error("cloud catalog and local daemon both unreachable - cannot check presence");
     process.exitCode = 1;
     return;
   }
@@ -718,17 +715,18 @@ async function runDrift(): Promise<void> {
     spend.context = [...(spend.context ?? []), ...tracked.lines];
     quotaRisk = tracked.risk;
   }
-  const report = computeDrift(roles, live, {
+  const report = computeDrift(roles, catalog.entries, {
     livePrices: prices.prices,
     priceSource: prices.source,
+    presenceSource: catalog.presenceSource,
     spendRows: spend.rows,
     spendSource: spend.source,
     spendContext: spend.context,
   });
   console.log(formatDrift(report));
   console.log("");
-  console.log("note: presence heuristic from the local daemon's pulled-model list;");
-  console.log("      cloud models may be available without being pulled.");
+  console.log("note: presence: the cloud catalog + local pulled aliases (see the presence line);");
+  console.log("      local-only pulls are annotation, never 'new in catalog'.");
   console.log("      prices: published ollama.com table, independent of pi's registry.");
   console.log("      spend:  local gateway /api/usage + /api/balance (no key) gives activity and");
   console.log("              allowance; set OLLAMA_API_KEY for dollar-level price derivation.");

@@ -23,6 +23,7 @@ import { agentDir, repoRoot } from "../policy/rules.ts";
 import { loadRoles, catalogPriceFor, isOffPeak, DEFAULT_OFFPEAK } from "../router/roles.ts";
 import { computeCalibration, type CalibrationReport } from "./calibration.ts";
 import { computeDrift, formatDrift, type DriftReport, type LiveEntry } from "./drift.ts";
+import { buildLiveCatalog } from "./catalog.ts";
 import { loadLivePrices } from "./pricing.ts";
 import { loadSpendReport } from "./spend.ts";
 import { computeQuotaReport, readQuotaHistory, trackQuota } from "./quota.ts";
@@ -123,7 +124,12 @@ async function liveEntries(ctx: ExtensionContext): Promise<LiveEntry[]> {
       /* ignore */
     }
   }
-  return out;
+  // Merge the cloud catalog (authoritative presence) + local pulled aliases
+  // with the registry entries above (they carry contextWindow/cost). Without
+  // this, presence degrades to pi's local view and alive cloud models read
+  // MISSING - see catalog.ts.
+  const merged = await buildLiveCatalog({ registry: out });
+  return merged?.entries ?? out;
 }
 
 async function runDrift(ctx: ExtensionContext, priceTimeoutMs = 5000): Promise<DriftReport> {

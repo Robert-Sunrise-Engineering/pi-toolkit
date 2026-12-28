@@ -182,9 +182,12 @@ export async function loadLivePrices(opts: { maxAgeMs?: number; timeoutMs?: numb
  * Look a model id up in a price table. Both sides drop Ollama's two cloud id
  * schemes ("mimo:cloud" / "cloud/mimo") and the provider prefix, because
  * roles.json uses "ollama/mimo-v2.6-flash:cloud" while the page says "mimo-v2.6-flash".
+ * The local daemon names some pulls with a `-cloud` suffix instead
+ * ("gpt-oss:120b-cloud"), so both suffixes drop here - this is the single id
+ * comparer for drift presence and price lookup alike.
  */
 export function normalizeModelKey(id: string): string {
-  return id.replace(/^[^/]+\//, "").replace(/^cloud\//, "").replace(/:cloud$/, "");
+  return id.replace(/^[^/]+\//, "").replace(/^cloud\//, "").replace(/:cloud$/, "").replace(/-cloud$/, "");
 }
 
 export function priceFor(table: PriceTable, id: string): PriceRow | undefined {
