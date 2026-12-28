@@ -1,0 +1,30 @@
+{
+  "ts": "2026-12-28T19:14:21.937Z",
+  "mode": "tasks",
+  "task": "review-policy",
+  "rep": 3,
+  "family": "review",
+  "role": "reviewer",
+  "model": "mimo-v2.6-pro:cloud",
+  "workdir": "C:/Users/user/projects/pi-toolkit",
+  "durationMs": 15026,
+  "toolCalls": 1,
+  "valueUsd": 0.00042225400000000005,
+  "valueSource": "catalog",
+  "basis": "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this",
+  "offPeak": true,
+  "utcHour": 19,
+  "tokens": {
+    "in": 2143,
+    "out": 1919,
+    "cacheRead": 2560
+  },
+  "routerRoutes": 0,
+  "rawEventCount": 847,
+  "rubric": "Suggestions reference real rule ids and are actionable. Score 0-3 (one point per valid suggestion).",
+  "score": null,
+  "scoreDetail": null,
+  "answer": "Read `config/policy.json` — three spots where the rule doesn't match its own stated reason:\n\n**1. `deny-git-force-delete-protected` — wrong action, wrong regex, wrong coverage.**\nThe reason (\"rewrites shared history\") and the `deny-` id both argue for `deny`, but the action is `ask` (with `--delete`, arguably worse than force-push, lumped in). Meanwhile the regex `(--delete|--force)` is simultaneously too strict and too permissive: `--force-with-lease` — the safe variant people are told to use instead — is matched as `--force`, while the common shorthands `-f` and `-d` sail through. Suggest: split into `deny` for `--delete`/`-d`, `ask` for force-push, with `(--force(?!-with-lease)|(?<![\\w-])-f\\b)` and `(--delete|(?<![\\w-])-d\\b)`.\n\n**2. `ask-destructive-delete` — `rm -fr` and `rm -r -f` bypass it.**\nThe pattern `rm\\s+-[a-z]*r[a-z]*f` requires `r` before `f` in a *single* flag cluster. `rm -fr dir` (very common) matches neither `r…f` ordering nor anything else in the rule, and split flags (`rm -r -f`) never match at all — yet both are exactly \"recursive/forced delete\" per the reason. Suggest matching flag clusters independently, e.g. `rm\\s+(?:-[a-z]*\\s+)*-[a-z]*r` combined with a for",
+  "pinSha": null,
+  "outputBytes": 306861
+}

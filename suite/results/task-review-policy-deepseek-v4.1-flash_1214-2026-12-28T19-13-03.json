@@ -1,0 +1,30 @@
+{
+  "ts": "2026-12-28T19:13:03.468Z",
+  "mode": "tasks",
+  "task": "review-policy",
+  "rep": 3,
+  "family": "review",
+  "role": "reviewer",
+  "model": "deepseek-v4.1-flash:1214",
+  "workdir": "C:/Users/user/projects/pi-toolkit",
+  "durationMs": 8861,
+  "toolCalls": 1,
+  "valueUsd": 0.0015052320000000002,
+  "valueSource": "catalog",
+  "basis": "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this",
+  "offPeak": true,
+  "utcHour": 19,
+  "tokens": {
+    "in": 2188,
+    "out": 1947,
+    "cacheRead": 2944
+  },
+  "routerRoutes": 0,
+  "rawEventCount": 620,
+  "rubric": "Suggestions reference real rule ids and are actionable. Score 0-3 (one point per valid suggestion).",
+  "score": null,
+  "scoreDetail": null,
+  "answer": "Three concrete issues found in `config/policy.json`:\n\n1. **`deny-write-env` is stricter than its reason** — glob `**/.env*` also matches non-secret templates like `.env.example`, `.env.sample`, and `.envrc`, yet the reason is about leaking/rotating credentials. Narrow it (e.g. `**/.env` and `**/.env.local`/`**/.env.production`), or exclude `*.example`/`*.sample`. Relatedly, `deny-write-ssh-keys` `**/.ssh/id_*` blocks `id_rsa.pub` (public key), which the \"private key material\" reason doesn't cover — use `**/.ssh/id_*` minus `*.pub`.\n\n2. **`allow-edit-workspace` is too permissive for what it allows** — `path: \"**\"` + `withinCwd` lets the agent write `.git/hooks/*`, `.git/config`, and CI files like `.github/workflows/*`, which execute later outside any reviewed turn. That undercuts the careful deny rules for `.env`/tfvars. Add an ask/deny for `**/.git/**` (at least hooks/config) and `**/.github/workflows/**`, or narrow the allow.\n\n3. **`deny-git-force-delete-protected` doesn't match its own contract** — id says `deny` but `action` is `ask`, and the regex `(--delete|--force)` also fires on the safer `--force-with-lease` while missing `git push -f`. If the intent is to catch history rew",
+  "pinSha": null,
+  "outputBytes": 248697
+}

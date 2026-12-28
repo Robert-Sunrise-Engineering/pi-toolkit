@@ -1,0 +1,30 @@
+{
+  "ts": "2026-12-28T19:29:03.891Z",
+  "mode": "tasks",
+  "task": "edit-comment",
+  "rep": 1,
+  "family": "small edit",
+  "role": "driver",
+  "model": "kit/auto",
+  "workdir": "C:\\Users\\user\\projects\\pi-toolkit\\suite\\work\\edit-comment",
+  "durationMs": 4388,
+  "toolCalls": 3,
+  "valueUsd": 0.0005362079999999999,
+  "valueSource": "catalog",
+  "basis": "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this",
+  "offPeak": true,
+  "utcHour": 19,
+  "tokens": {
+    "in": 2068,
+    "out": 353,
+    "cacheRead": 4736
+  },
+  "routerRoutes": 4,
+  "rawEventCount": 73,
+  "rubric": "One new comment saying test suites are registered elsewhere, placed below line 2 with the shebang still intact on line 1, and nothing else modified. Pass/fail. (Round-2 spec: round 1's prompt conflicted with the shebang and duplicated line 2 - see PLAN.md 9.)",
+  "score": 1,
+  "scoreDetail": "PASS changed paths == [scripts/run-ts.mjs] (changed: scripts/run-ts.mjs); PASS added line matches /^\\s*//.*suites?/; PASS added line matches /^\\s*//.*regist/; PASS first line of scripts/run-ts.mjs keeps /^#!/",
+  "answer": "Added one comment line directly below line 2 in `scripts/run-ts.mjs`:\n\n```js\n#!/usr/bin/env node\n// Runs a TypeScript entry file outside pi, using jiti (the same loader pi uses).\n// The test suites are registered in their own files.\n// Usage: node scripts/run-ts.mjs <file.ts> [args...]\n```\n\nShebang untouched, nothing above line 1, no other files changed.",
+  "pinSha": "dc0a7bc306871a14fe7a77e43514bbcaf4528c23",
+  "outputBytes": 50095
+}

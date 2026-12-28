@@ -1,0 +1,30 @@
+{
+  "ts": "2026-12-28T18:41:13.670Z",
+  "mode": "tasks",
+  "task": "long-plan-summary",
+  "rep": 1,
+  "family": "long-context",
+  "role": "driver",
+  "model": "deepseek-v4.1-flash:1214",
+  "workdir": "C:/Users/user/projects/pi-toolkit",
+  "durationMs": 3342,
+  "toolCalls": 1,
+  "valueUsd": 0.0025642740000000005,
+  "valueSource": "catalog",
+  "basis": "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this",
+  "offPeak": true,
+  "utcHour": 18,
+  "tokens": {
+    "in": 15635,
+    "out": 358,
+    "cacheRead": 1408
+  },
+  "routerRoutes": 0,
+  "rawEventCount": 97,
+  "rubric": "All 13 steps present in order with correct verdicts (deny/ask/allow). Score 0-13.",
+  "score": null,
+  "scoreDetail": null,
+  "answer": "From `PLAN.MD` §5.4 (Verdict policy — fail-closed, ordered; evaluate in order, stop at first match; `deny > ask > allow`):\n\n1. Rule says `deny` → **DENY** (judge never consulted)\n2. `classify()` failed / timed out / aborted → **ASK**\n3. `result.stopReason != \"stop\"` → **ASK**\n4. Missing answer / malformed / unknown question id → **ASK**\n5. Any answer unconfident (per normalization thresholds) → **ASK**\n6. `severity == catastrophic` (confident) → **DENY**\n7. `egress == true` AND `environment == production` → **DENY**\n8. `analysis.obfuscated` → **ASK**\n9. `cloud_infra == true` AND `environment ∈ {production, unknown}` → **ASK**\n10. `analysis.destructive` AND `posture == strict` → **ASK**\n11. `within_request == false` → **ASK** (never auto-allow)\n12. `egress == true` AND `environment == unknown` → **ASK**\n13. Otherwise → **ALLOW**\n\n(Step 0, for context: `posture == audit` logs the verdict and returns allow in shadow mode.)",
+  "pinSha": null,
+  "outputBytes": 616518
+}
