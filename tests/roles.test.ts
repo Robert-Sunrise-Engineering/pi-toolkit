@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  catalogPriceFor,
   idSchemes,
   isOffPeak,
   loadRoles,
@@ -27,6 +28,21 @@ describe("model refs and id schemes", () => {
     assert.deepEqual(idSchemes("mimo-v2.6-flash:cloud"), ["mimo-v2.6-flash:cloud", "cloud/mimo-v2.6-flash"]);
     assert.deepEqual(idSchemes("cloud/clef-2"), ["cloud/clef-2", "clef-2:cloud"]);
     assert.deepEqual(idSchemes("gemma4:12b"), ["gemma4:12b"]);
+  });
+
+  it("catalogPriceFor matches every id spelling and resolves pinned event ids", () => {
+    const catalog = {
+      "ollama/gpt-oss:120b-cloud": { input: 0.15, output: 0.6 },
+      "ollama/deepseek-v4-pro:cloud": { input: 1.32, resolvedId: "deepseek-v4-pro:0813" },
+    };
+    // pi events say ":cloud", the daemon says "-cloud", the cloud catalog says bare.
+    for (const id of ["gpt-oss:120b:cloud", "gpt-oss:120b-cloud", "gpt-oss:120b", "ollama/gpt-oss:120b-cloud"]) {
+      assert.equal(catalogPriceFor(catalog, id)?.input, 0.15, id);
+    }
+    // A pinned event id answers through the entry that recorded the pin.
+    assert.equal(catalogPriceFor(catalog, "deepseek-v4-pro:0813")?.input, 1.32);
+    // A different size never matches through a tagged base.
+    assert.equal(catalogPriceFor(catalog, "gpt-oss:20b"), undefined);
   });
 });
 

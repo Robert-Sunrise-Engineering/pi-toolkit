@@ -1156,6 +1156,12 @@ propose, not silently degrade.
 - Flag: role model missing; role model superseded by a newer version; a new model matching a
   role's description appeared; **context window shrank** (would break long sessions);
   **price changed** (would break the cost model).
+  Presence is checked against `https://ollama.com/api/tags` (keyless, authoritative) merged
+  with the local daemon's pulled aliases (annotation only - a pulled-only list reads alive
+  cloud models as missing). Ids match across Ollama's schemes (`:cloud` / `-cloud` aliases)
+  and pinned version tags (`deepseek-v4-pro:0813`): an unpinned ref served only under a pin
+  is flagged `PINNED` and recorded as `catalog.resolvedId`; a moved pin is a version change
+  under a stable id - re-run the judged set (§9.6).
 
 **Price source (implementation note):** pi's own registry cannot fire the price alarm — the
 Ollama provider hardcodes `cost: {input: 0, …}` (`@ollama/pi/src/catalog.ts`) and classifier

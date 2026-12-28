@@ -20,7 +20,7 @@
  * (the caller degrades the report or errors; it never reads as "no drift").
  */
 
-import { normalizeModelKey } from "./pricing.ts";
+import { normalizeModelKey } from "../router/roles.ts";
 import type { LiveEntry } from "./drift.ts";
 
 export const CLOUD_TAGS_URL = "https://ollama.com/api/tags";
@@ -46,31 +46,6 @@ async function fetchTags(url: string, timeoutMs: number): Promise<TagsFetch> {
   } catch (e) {
     return { entries: [], error: (e as Error).message };
   }
-}
-
-/**
- * Merge the three lists. Key = normalizeModelKey, first occurrence wins for
- * the id (registry first in buildLiveCatalog, so alias ids keep pi's
- * metadata); later lists only FILL missing metadata and OR the flags.
- */
-export function mergeEntries(lists: LiveEntry[][]): LiveEntry[] {
-  const out = new Map<string, LiveEntry>();
-  for (const list of lists) {
-    for (const e of list) {
-      const k = normalizeModelKey(e.id);
-      const prev = out.get(k);
-      if (!prev) {
-        out.set(k, { ...e });
-        continue;
-      }
-      if (prev.contextWindow === undefined && e.contextWindow !== undefined) prev.contextWindow = e.contextWindow;
-      if (prev.input === undefined && e.input !== undefined) prev.input = e.input;
-      if (prev.output === undefined && e.output !== undefined) prev.output = e.output;
-      if (e.pulled) prev.pulled = true;
-      if (e.source) prev.source = e.source;
-    }
-  }
-  return [...out.values()];
 }
 
 /**

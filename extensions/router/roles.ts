@@ -11,6 +11,17 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+/**
+ * The canonical model-id comparer: "ollama/x:cloud", "cloud/x", "x-cloud" and
+ * "x" all key as "x" (provider prefix + Ollama's two cloud alias schemes),
+ * while pinned version tags stay distinct ("deepseek-v4-pro:0813" !=
+ * "deepseek-v4-pro:20b"). Owned here because every layer (router, feedback
+ * drift, pricing, value accounting) must agree on identity.
+ */
+export function normalizeModelKey(id: string): string {
+  return id.replace(/^[^/]+\//, "").replace(/^cloud\//, "").replace(/:cloud$/, "").replace(/-cloud$/, "");
+}
+
 export interface OffPeak {
   weekdayStartUtc: number;
   weekdayEndUtc: number;
@@ -135,18 +146,26 @@ export function idSchemes(id: string): string[] {
 }
 
 /**
- * Price lookup tolerant of key styles: roles.json uses "ollama/x:cloud",
- * pi's events and the gateway use the bare id "x:cloud" (or "cloud/x").
- * Shared by the suite's value accounting and the feedback extension's
- * session-value accumulator (PLAN.md §5.9).
+ * Price lookup tolerant of id spellings: roles.json uses "ollama/x:cloud",
+ * pi's events and the gateway use "x:cloud", the daemon sometimes "x-cloud",
+ * and a pinned tag ("deepseek-v4-pro:0813") arrives from neither side. Match
+ * order: exact key -> normalized key -> the entry that recorded the pin as
+ * `resolvedId`. Shared by the suite's value accounting and the feedback
+ * extension's session-value accumulator (PLAN.md §5.9).
  */
 export function catalogPriceFor(
   catalog: NonNullable<RolesFile["catalog"]>,
   modelId: string,
 ): NonNullable<RolesFile["catalog"]>[string] | undefined {
   if (catalog[modelId]) return catalog[modelId];
-  const key = Object.keys(catalog).find((k) => (k.includes("/") ? k.slice(k.indexOf("/") + 1) : k) === modelId);
-  return key ? catalog[key] : undefined;
+  const n = normalizeModelKey(modelId);
+  for (const [k, v] of Object.entries(catalog)) {
+    if (normalizeModelKey(k) === n) return v;
+  }
+  for (const v of Object.values(catalog)) {
+    if (v.resolvedId && normalizeModelKey(v.resolvedId) === n) return v;
+  }
+  return undefined;
 }
 
 /** Candidate model refs for a role at a point in time, in priority order. */

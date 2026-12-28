@@ -18,8 +18,7 @@
  *   3. Neither -> the comparison is SKIPPED (priceCheckSkipped), never guessed.
  */
 
-import type { RolesFile } from "../router/roles.ts";
-import { normalizeModelKey } from "./pricing.ts";
+import { normalizeModelKey, type RolesFile } from "../router/roles.ts";
 
 export interface LiveEntry {
   provider: string;
@@ -101,7 +100,6 @@ function enrich(cloud: LiveEntry, meta?: LiveEntry): LiveEntry {
     ...(cloud.pulled || meta.pulled ? { pulled: true } : {}),
   };
 }
-
 /**
  * Resolve a role ref against the live catalog. Matching is id-scheme-insensitive
  * (provider prefix, `:cloud` / `-cloud` aliases - normalizeModelKey). Order:
@@ -117,22 +115,23 @@ function findLive(live: LiveEntry[], provider: string, id: string): LiveMatch | 
   const n = normalizeModelKey(id);
   const isCloud = (e: LiveEntry) => (e.source ?? "cloud") === "cloud";
   const cloud = live.filter(isCloud);
-  const localExact = pickExact(live, provider, id);
+  // Any entry (registry/local included) that can donate metadata to the match.
+  const metaMatch = pickExact(live, provider, id);
 
   const cloudExact = pickExact(cloud, provider, id);
-  if (cloudExact) return { entry: enrich(cloudExact, localExact), pinned: false };
+  if (cloudExact) return { entry: enrich(cloudExact, metaMatch), pinned: false };
 
   if (!n.includes(":")) {
     const pins = cloud.filter((e) => normalizeModelKey(e.id).split(":")[0] === n);
     if (pins.length > 0) {
       return {
-        entry: enrich(pins[0], localExact),
+        entry: enrich(pins[0], metaMatch),
         pinned: true,
         ...(pins.length > 1 ? { variants: pins.slice(1).map((e) => e.id) } : {}),
       };
     }
   }
-  if (localExact) return { entry: localExact, pinned: false };
+  if (metaMatch) return { entry: metaMatch, pinned: false };
   return undefined;
 }
 
@@ -198,7 +197,10 @@ export function computeDrift(roles: RolesFile, live: LiveEntry[], opts: DriftOpt
       // Pinned tag: the cloud catalog serves this ref only under a version
       // pin. First sighting or a moved pin is drift worth recording - a pin
       // move is a model version change under a stable id (re-run the judged
-      // set after updating resolvedId).
+      // set after updating resolvedId). NOTE: while a pin is unrecorded this
+      // row takes precedence and the price check below is skipped for this
+      // ref - a one-run grace by design (one status per ref keeps the report
+      // readable; the price check resumes once resolvedId is recorded).
       if (found.pinned && snap?.resolvedId !== found.entry.id) {
         const variants = found.variants?.length ? ` (also present: ${found.variants.join(", ")})` : "";
         rows.push({
