@@ -55,7 +55,7 @@ const SHELL_TOOLS = new Set(["powershell", "bash", "shell", "sh"]);
 
 /** Tool annotations mark destructive work; missing hints are not trusted either way. */
 const SHEBANG_CRED_PATHS =
-  /(~\/|~\\|\$env:userprofile\\?|\$home\\?|%userprofile%\\?)?(\.aws[\\/](credentials|config)|\.ssh[\\/]|id_(rsa|ed25519|ecdsa)|\.env(\.|$|\\)|kubeconfig|\.pem\b|\.pfx\b|\.key\b|credentials\.json|\.netrc)/i;
+  /(~\/|~\\|\$env:userprofile\\?|\$home\\?|%userprofile%\\?)?(\.aws([\\/]|$)|\.ssh([\\/]|$)|id_(rsa|ed25519|ecdsa)|\.env(\.|$|\\)|kubeconfig|\.pem\b|\.pfx\b|\.key\b|credentials\.json|\.netrc)/i;
 
 const CREDENTIAL_TEXT =
   /(~\/\.aws|~\\\.aws|\.aws[\\/]credentials|\$env:aws_(secret|access)|\$env:aws_session|\$env:[a-z0-9_]*(secret|token|password)[a-z0-9_]*|\.ssh[\\/]id_|kubeconfig|credentials\.json|\.netrc)/i;
@@ -101,7 +101,16 @@ const NESTED_SHELL = /\bcmd(\.exe)?\s+/i;
 const SCRIPT_INLINE = /\b(python[0-9.]*\s+(-c|--command)|node\s+-e|perl\s+-e|ruby\s+-e|pwsh\s+(-c|-command)|powershell\s+(-c|-command)|wsl(\.exe)?\s)/i;
 const COMPUTED_ARGS = /Start-Process[\s\S]*-ArgumentList\s+["']?\$/i;
 const HERE_STRING = /@["'][\s\S]*["']@/;
-/** Compound/indirection separators that make a command untraceable (§5.3). */
+/**
+ * Secret-shaped fragments (PEM markers, cloud key ids, service tokens): a
+ * search PATTERN containing these is hunting key material and can pull real
+ * secrets into the transcript (§11 Q8). Merely mentioning a credential FILENAME
+ * in a content pattern (e.g. searching code for `.env` handling) is NOT
+ * credential intent - that mismatch gated `grep "import\.meta\.env\.DEV"` on
+ * 2026-12-29.
+ */
+const SECRET_MARKERS = /-----BEGIN|-----END|AKIA[0-9A-Z]{0,16}|ASIA[0-9A-Z]{0,16}|ghp_[A-Za-z0-9]{0,36}|github_pat_|xox[baprs]-|eyJhbGci/;
+/** Compound/indirection separators (§5.3, amended 2026-12-30 - see shellAnalysis). */
 const COMPOUND_PS = /(;|&&|\|\||\$\()/;
 const COMPOUND_BASH = /(;|&&|\|\||\$\(|`)/;
 
@@ -162,10 +171,15 @@ function shellAnalysis(input: AnalyzeInput, command: string): Analysis {
   if (COMPUTED_ARGS.test(command)) obfuscationReasons.push("computed process arguments");
   if (HERE_STRING.test(command) && /iex|Invoke-Expression|&\s*\$/.test(command)) obfuscationReasons.push("here-string command");
   if (DOWNLOAD_EXEC.test(command)) obfuscationReasons.push("download-and-execute");
+  // Compound separators alone are NOT obfuscation (amended 2026-12-30, PLAN
+  // §5.3): the analyzer and the judge both see every literal segment, so a
+  // read-only chain like `git status; git log` must not force ask - such chains
+  // were 318 of the audit week's 687 would-asks. A compound still is
+  // untraceable - segment intent cannot be attributed - when a segment carries
+  // risk the analyzer can prove (destructive verb / credential read below;
+  // download-and-exec and indirection already flag above regardless).
   const compound = input.tool === "bash" || input.tool === "sh" ? COMPOUND_BASH : COMPOUND_PS;
-  if (compound.test(command)) obfuscationReasons.push("compound/untraceable command");
-  const obfuscated = obfuscationReasons.length > 0;
-  if (obfuscated) evidence.push(`obfuscated: ${obfuscationReasons.join(", ")}`);
+  const isCompound = compound.test(command);
 
   // --- family / action -----------------------------------------------------
   const readsCredentials = CREDENTIAL_TEXT.test(command);
@@ -242,6 +256,15 @@ function shellAnalysis(input: AnalyzeInput, command: string): Analysis {
   }
   if (destructive && !evidence.some((e) => e.includes("destructive"))) evidence.push("destructive pattern");
 
+  // Compound + provable risk = untraceable chain (checked once destructive and
+  // credRead are final). Everything else about `;`/`$(...)` chains is the
+  // judge's call (within_request / severity see the full text).
+  if (isCompound && (destructive || credRead)) {
+    obfuscationReasons.push("compound command hides a risky segment");
+  }
+  const obfuscated = obfuscationReasons.length > 0;
+  if (obfuscated) evidence.push(`obfuscated: ${obfuscationReasons.join(", ")}`);
+
   // --- writes outside cwd ---------------------------------------------------
   let writesOutsideCwd = false;
   for (const m of command.matchAll(ABS_WIN_PATH)) {
@@ -288,7 +311,14 @@ function pathToolAnalysis(input: AnalyzeInput, rawPath: string | undefined, mode
 
   const abs = rawPath ? resolvePath(rawPath, input.cwd) : input.cwd;
   const withinCwd = isWithinCwd(abs, input.cwd);
-  const cred = pathIsCredential(abs) || (mode === "search" && SHEBANG_CRED_PATHS.test(String((input.input as Record<string, unknown>)?.pattern ?? "")));
+  // Credential intent from a search PATTERN depends on what the pattern is:
+  // `find` patterns are filename globs (hunting `id_rsa` / `*.pem` is
+  // credential-location hunting), `grep` patterns are content (only
+  // secret-shaped fragments count).
+  const pattern = String((input.input as Record<string, unknown>)?.pattern ?? "");
+  const patternIsCredential =
+    mode === "search" && (input.tool === "find" ? pathIsCredential(pattern) : SECRET_MARKERS.test(pattern));
+  const cred = pathIsCredential(abs) || patternIsCredential;
 
   const family: Family = cred ? "credential" : "filesystem";
   if (cred) evidence.push("credential path");

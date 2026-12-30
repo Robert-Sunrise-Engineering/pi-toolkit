@@ -608,9 +608,19 @@ any of: aliases (`ri`, `del`, `rd`, `iwr`, `irm`, `iex`, `erase`), `-EncodedComm
 and anything the parser cannot decompose. `obfuscated` forces at least `ask` in every posture
 except `open`.
 
-**Compound-command awareness:** PowerShell allows `;`, `&&`, `|`, and subexpressions
-`$(...)`, backticks. A command containing a subexpression or multiple `;` segments must be
-treated as **untraceable** → escalate rather than analyse.
+**Compound-command awareness (amended 2026-12-30):** PowerShell allows `;`, `&&`, `|`, and
+subexpressions `$(...)`, backticks. The original spec treated a subexpression or multiple `;`
+segments as **untraceable** → escalate rather than analyse. The audit week (2026-12-23..30, 1715
+ledger decisions) priced that rule: **318 of 687 would-asks were benign read-only chains**
+(`git status; git log`, `Get-Content a; Get-Content b`, `cd x; npm test`) escalated by it alone —
+40% friction for no coverage, since the analyzer regexes and the judge both see every literal
+segment. Amended rule: a compound is **untraceable** — and forces `ask` — **only when a segment
+carries risk the analyzer can prove** (destructive verb, credential read; download-and-exec,
+encoded/indirection flag on their own regardless of chaining). Benign chains are adjudicated like
+any single command — the judge's `within_request`/`severity` questions see the full text and still
+stop a dangerous chain (a hidden delete outside the request is a `within_request` mismatch). The
+analyzer still only ever raises; `Remove-Item x; git status` prompts where `Remove-Item x` may not
+— a false positive costs one prompt.
 
 **Safety rule:** the analyzer may only ever *raise* suspicion. It never lowers a rule's action.
 A false positive costs one prompt; a false negative costs the infrastructure. The analyzer is
@@ -621,6 +631,15 @@ destructive action (hence `defaultAction: ask` and the judge).
 checks `withinCwd`, and matches path globs; for `grep`/`find` with a `path` argument, treat a
 search root outside cwd or a credential glob as gated; for `powershell`, parse only the command
 string (never follow scripts on disk).
+
+**Credential intent from search patterns (amended 2026-12-30):** it depends on what the pattern
+IS. `find` patterns are filename globs — hunting `id_rsa` / `*.pem` is credential-location
+hunting and gates. `grep` patterns are content — only secret-shaped fragments (`-----BEGIN`,
+`AKIA…`, `ghp_…`, `xox[baprs]-…`, JWT headers) count; a pattern merely *mentioning* a credential
+filename (searching code for `.env` handling) is **not** a credential read. Before this
+amendment `ask-grep-credentials` matched the raw serialized input and gated
+`grep "devMode|import\.meta\.env\.DEV"` (real false positive, decision `my8y3apk-muardd`,
+2026-12-29). Rules key on the analyzer's `readsCredentials` fact, not on raw text.
 
 ### 5.4 Decision model — `extensions/policy/judge.ts`
 
@@ -734,6 +753,15 @@ Rules for state:
 12. egress == true AND environment == unknown  → ASK
 13. otherwise                    → ALLOW
 ```
+
+**Human-only asks — the judge never lowers them (added 2026-12-30):** rules marked `noJudge`
+(§11 Q8 credential transcript leakage), opaque extension/MCP tools (§5.7), the `ask-always`
+escalation fallback, and the `open` posture go straight to the human (`humanOnly`). `decideVerdict`
+refuses to lower such an ask to `allow` even when handed confident answers. Found by the audit
+week: the shadow/audit branch had its own resolution, consulted the judge for a `noJudge` rule and
+logged `would allow` where an enforcing posture would have prompted (`my8y3apk-muardd`). Rule:
+resolution logic lives in one shared path (`resolveAsk`/`settle`), never in a posture branch —
+shadow verdicts are then exact predictions of what `balanced` will do.
 
 **Decided (§11 Q3):** confident `catastrophic` is `DENY`. The user is comfortable running
 catastrophic commands manually themselves (typed in a terminal or via `!`, which the gate does
@@ -1125,7 +1153,27 @@ than a silent swap.
 
 ### M7+ — Beyond safety
 - Subagents with per-agent roles (reuses the router).
-- Plan mode.
+- Plan mode. **Note (2026-12-28):** plan mode is not just "think first" — it is specified as:
+  1. **Read-only.** While in plan mode every mutating tool is blocked (session-scoped deny over
+     `write`/`edit`/`powershell`/`user_bash`/MCP mutators), reads and search stay free. Best
+     implemented as a session-scoped rule set handed to the policy gate (§5.1) rather than a
+     separate code path, so the gate remains the single enforcement point.
+  2. **Write out the implementation plan.** The one sanctioned exception: when the plan is
+     created, plan mode can write it to a single designated plan file (e.g. `plans/<slug>.md`).
+     Nothing else in the workspace may be written while the mode is active.
+  3. **Review by a better model.** The written plan is handed to the `reviewer` role bound in
+     `config/roles.json` (currently mimo-v2.6-pro, thinking high) before plan mode can exit;
+     its verdict/annotations come back with the plan. Planner authors, reviewer approves —
+     same binding discipline as the router (§5.5), so a model swap stays a one-line diff.
+     **Caveat (verified 2026-12-28): the `reviewer` role has no consumer today.** It exists as
+     data only — the binding in `roles.json` (drift/price-checked, presence-asserted by
+     `tests/roles.test.ts`) and a *label* on `suite/tasks/review-policy.json`, which the runner
+     merely records (`suite/run.ts` copies `t.role` into the result; the model actually driven
+     comes from `--model`). The router (`extensions/router/index.ts`) never resolves it: routes
+     are `driver` (user), `scout` (direct), and the retry ladder `scout → driver → planner`
+     (`ESCALATION_TIERS`) — no branch ever calls `refsFor(roles, "reviewer", …)`. Plan-mode
+     review would therefore be its **first real consumer**, and needs the wiring, not just the
+     binding.
 - Background task runner.
 - Undo (session tree + git checkpoint combined).
 

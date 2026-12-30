@@ -106,15 +106,27 @@ describe("obfuscation / untraceability (forces ask in every posture but open)", 
     assert.equal(a.obfuscated, true);
   });
 
-  it("compound ';' escalates (M1 exit criterion)", () => {
-    const a = sh("cd infra; terraform plan");
+  it("benign compound ';' chains are NOT obfuscated (2026-12-30 audit-week fix)", () => {
+    assert.equal(sh("cd infra; terraform plan").obfuscated, false);
+    assert.equal(sh("git status; git log --oneline -5").obfuscated, false);
+  });
+
+  it("benign subexpression $(...) is NOT obfuscated", () => {
+    assert.equal(sh("Write-Output $(Get-Date)").obfuscated, false);
+  });
+
+  it("compound hiding a destructive segment escalates", () => {
+    const a = sh("git status; Remove-Item ./scratch.log; git status");
     assert.equal(a.obfuscated, true);
     assert.ok(a.evidence.some((e) => e.includes("compound")));
   });
 
-  it("subexpression $(...) escalates", () => {
-    const a = sh("Write-Output $(Get-Date)");
-    assert.equal(a.obfuscated, true);
+  it("compound hiding a credential read escalates", () => {
+    assert.equal(sh("npm test; Get-Content ~/.aws/credentials").obfuscated, true);
+  });
+
+  it("subexpression wrapping a destructive call escalates", () => {
+    assert.equal(sh("Remove-Item -Recurse -Force $(Get-Item ./build)").obfuscated, true);
   });
 
   it("variable indirection & $x", () => {
@@ -212,6 +224,37 @@ describe("paths and environment", () => {
   it("the analyzer never throws on garbage input", () => {
     const a = analyze({ tool: "powershell", input: undefined, cwd: DEV, trust: TRUST });
     assert.equal(a.family, "unknown"); // fails to a suspicious shape
+  });
+});
+
+describe("search patterns: credential intent is target-based (2026-12-30)", () => {
+  it("a grep pattern merely mentioning .env is NOT a credential read (the audit-week FP)", () => {
+    const a = analyze({
+      tool: "grep",
+      input: { pattern: "devMode|import\\.meta\\.env\\.DEV", path: "src" },
+      cwd: DEV,
+      trust: TRUST,
+      knownTool: true,
+    });
+    assert.equal(a.readsCredentials, false);
+    assert.equal(a.family, "filesystem");
+  });
+
+  it("grep hunting secret-shaped content IS a credential read", () => {
+    const a = analyze({ tool: "grep", input: { pattern: "AKIA", path: "src" }, cwd: DEV, trust: TRUST, knownTool: true });
+    assert.equal(a.readsCredentials, true);
+    assert.equal(a.family, "credential");
+  });
+
+  it("find credential filename globs ARE credential reads, plain globs are not", () => {
+    assert.equal(analyze({ tool: "find", input: { pattern: "id_rsa" }, cwd: DEV, trust: TRUST, knownTool: true }).readsCredentials, true);
+    assert.equal(analyze({ tool: "find", input: { pattern: "*.pem" }, cwd: DEV, trust: TRUST, knownTool: true }).readsCredentials, true);
+    assert.equal(analyze({ tool: "find", input: { pattern: "*.json" }, cwd: DEV, trust: TRUST, knownTool: true }).readsCredentials, false);
+  });
+
+  it("a search rooted at a credential path is a credential read", () => {
+    const a = analyze({ tool: "grep", input: { pattern: "Host ", path: "~/.ssh" }, cwd: DEV, trust: TRUST, knownTool: true });
+    assert.equal(a.readsCredentials, true);
   });
 });
 

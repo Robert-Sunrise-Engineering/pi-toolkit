@@ -265,6 +265,21 @@ describe("verdict table (ordered)", () => {
     assert.equal(v.verdict, "allow");
     assert.equal(v.step, 13);
   });
+
+  it("step 1b: a human-only ask can never be lowered by the judge (2026-12-30 regression)", () => {
+    // The bug shape: a noJudge rule's ask was handed to the judge, which
+    // answered confidently benignly and the gate logged "would allow" where an
+    // enforcing posture would have prompted (decision my8y3apk-muardd).
+    const v = decide({
+      ruleVerdict: "ask",
+      ruleReason: "Searching credential locations may surface secrets in the transcript.",
+      humanOnly: true,
+      judge: "ok", // even with the confident benign answers `decide` supplies
+    });
+    assert.equal(v.verdict, "ask");
+    assert.equal(v.step, 2);
+    assert.ok(v.reason.includes("credential"));
+  });
 });
 
 describe("shadow and headless mappings", () => {

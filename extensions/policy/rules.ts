@@ -41,6 +41,13 @@ export interface RuleCondition {
   /** Glob(s), matched against the cwd-relative AND absolute path. */
   path?: string | string[];
   withinCwd?: boolean;
+  /**
+   * Match on the analyzer's credential-read FACT (search roots, find filename
+   * globs, secret-shaped grep patterns - §5.3), not on raw command text. The
+   * old regex-on-serialized-input matching gated `grep "import\.meta\.env\.DEV"`
+   * because the pattern merely mentioned `.env` (2026-12-29).
+   */
+  readsCredentials?: boolean;
   /** Tool annotation name, e.g. "destructiveHint". Value treated as truthy. */
   annotation?: string;
   environment?: Environment | Environment[];
@@ -83,6 +90,8 @@ export interface MatchContext {
   path?: string;
   cwd: string;
   withinCwd: boolean;
+  /** Analyzer fact: the call reads or hunts credential material (§11 Q8). */
+  readsCredentials?: boolean;
   environment: Environment;
   /** Tool annotations, e.g. { destructiveHint: true }. */
   annotations?: Record<string, unknown>;
@@ -402,6 +411,8 @@ function conditionMatches(cond: RuleCondition, ctx: MatchContext): boolean {
 
   if (cond.withinCwd !== undefined && cond.withinCwd !== ctx.withinCwd) return false;
 
+  if (cond.readsCredentials !== undefined && cond.readsCredentials !== (ctx.readsCredentials ?? false)) return false;
+
   if (cond.annotation !== undefined) {
     // A positive annotation match requires an explicit true; missing hints never match.
     if (ctx.annotations?.[cond.annotation] !== true) return false;
@@ -425,6 +436,7 @@ function ruleMatches(rule: Rule, ctx: MatchContext): boolean {
     rule.regex !== undefined ||
     rule.path !== undefined ||
     rule.withinCwd !== undefined ||
+    rule.readsCredentials !== undefined ||
     rule.annotation !== undefined ||
     rule.environment !== undefined ||
     rule.anyOf !== undefined ||

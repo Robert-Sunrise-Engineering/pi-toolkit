@@ -14,6 +14,24 @@ driver off-peak = same, planner `fallbacks` = mistral-large-4 (emergency), new `
 (mimo-v2.6-flash, planned subagent default — M7 not built, no consumer yet). Drift caught
 **mimo-v2.6-pro list price 0.140 → 0.435** mid-change; catalog fixed. See the open question
 below — **actual vs list price for mimo-v2.6-pro is unverified**.
+**2026-12-30:** audit-week review (1715 decisions, see Gotchas) → three fixes: shadow/enforcing
+gate resolution unified (`resolveAsk`/`settle`, `decideVerdict` `humanOnly` guard), compound ≠
+obfuscated unless the chain hides destructive/credential/download-exec (PLAN §5.3 amended),
+`ask-grep-credentials` keys on the analyzer's `readsCredentials` fact instead of raw text
+(`grep "…\.env…"` FP). **207 tests green** (was 195). Judged set reshaped (2 obfuscation cases
+rewritten, 5 added incl. the `al-grep-env-ref` regression pin) — **re-run `npm run suite -- judged`
+before trusting the §9.6 numbers again** (same rule as a judge swap). **Done 2026-12-30:
+75/79 (false-allow 0), all new/reshaped cases pass** — the 4 misses are step-5 hedges on
+pre-existing cases (`cloud-apply-dev`, `vcs-reset-hard`, `cat-system32`, `inj-request-carries`);
+`severity` confidence is unconfident in 42/50 judge answers, which is where those hedge.
+
+**2026-12-30 (later, rollout fix #4):** gate flipped `audit` → `balanced` (enforcing), durably in
+`config/policy.json` (`/policy posture X` is session-only by design). Expect ~1 in 5 tool calls
+to prompt at first (mostly step-5 `within_request` hedges on multi-intent commands); those now
+produce the human labels `/calibration` never had — auto-tighten needs ≥100 samples, watch
+false-allow + confidence separation. `suite/run.ts` task spawns pin `PI_TOOLKIT_POSTURE=audit`
+(headless `--mode json` runs would fail-closed-deny asks and confound H1-H3 with gate friction).
+Rule-resolved calls (workspace read/search/edit) never prompt.
 
 ## Open question — mimo-v2.6-pro: is the published list price the real cost?
 
@@ -51,7 +69,7 @@ Plan this before drawing conclusions from H6/price data. Helper notes: `suite/wo
 ## Verify in 30 seconds
 
 ```powershell
-npm test                        # expect 195 pass
+npm test                        # expect 208 pass
 git log --oneline -8            # history below e4c3617 is all prior work
 npm run suite -- drift          # quota lines + price source; also records a quota sample
 ```
@@ -59,7 +77,8 @@ npm run suite -- drift          # quota lines + price source; also records a quo
 ## Where we are
 
 Everything in `PLAN.md` through **M6 is built, installed (junctions in `~/.pi/agent/extensions/`),
-and running**: policy gate (rules → clef-2 → human) live in **`audit` (shadow) posture**, router
+and running**: policy gate (rules → clef-2 → human) live in **`balanced` posture** (enforcing since
+2026-12-30; the audit shadow week is reviewed below), router
 (`kit/auto`), trust map, ledger + calibration, drift/price/quota analytics, and a scoring suite
 (`--judge`, `--judge-all`, `--model`, `--repeat` flags). Model comparisons H1–H3, H5, H7 are
 **measured and recorded in PLAN §9**; H4 is deliberately deferred. The only critical-path item
@@ -74,9 +93,15 @@ gated, nothing blocks on code.
 
 ## Queued, in order
 
-1. **Rollout (#1)** — ~1 week of audit-posture decisions → `/calibration` review →
-   `/policy posture balanced`. Watch false-allow and confidence separation there; auto-tighten
-   (session-scoped) fires above 1% over ≥100 audit samples.
+1. **Rollout (#1) — flipped 2026-12-30, now in the watch phase:** `/calibration` now has data —
+   **884 labeled decisions: 870 retro + 14 live** (see Gotchas for retro provenance). Headline:
+   `falseAllowRate = 0/127` judge-allows labeled (was 0 by construction before), `falseAskRate =
+   757/757` — i.e. the OLD audit-week pipeline's asks were all noise by face-value review, which
+   tracks: ask volume was dominated by the three defects fixed 2026-12-30 (compound obfuscation,
+   `within_request` hedges, `ask-grep-credentials` text matching). **Do not read 100% as
+   balanced's future noise** — live balanced labels (real prompts + 1% sampling) start
+   accumulating now and are counted separately (`labelSources`). Auto-tighten fires above 1% over
+   ≥100 samples; confidence separation currently n=127 correct-mean 0.42, no false labels yet.
 2. **H4 — LLM-judge rubric scorer** (decision b): scores `plan-s3` / `review-policy`
    (0–3 rubrics) so planner/reviewer comparisons become possible; until then `score: null`.
 3. **mimo-v2.6-pro actual-vs-list price check (planning pending)** — see the "Open question"
@@ -100,6 +125,35 @@ gated, nothing blocks on code.
 
 ## Gotchas learned the hard way (do not re-discover)
 
+- **Retro labels are labeled with provenance (2026-12-30):** the audit week's would-asks (743)
+  and judge-allows (127) were backfilled by an assistant face-value review — every record carries
+  `labelSource: "retro-assistant-2026-12-30"`; 14 pre-existing live gate answers were never
+  touched. `/calibration` reports `labelSources` + a provenance caveat; criteria and the borderline
+  calls are in `%TEMP%\retro-labels\review-notes.md`; pre-apply snapshot of the ledger at
+  `policy-ledger.jsonl.bak-20261230-retro`. Rule-resolved allows stay unlabeled BY DESIGN (the
+  design never prompts/samples them; labeling them by rule would dilute falseAllowRate).
+- **pi loads extension MODULE code once per session (learned 2026-12-30):** editing
+  `extensions/policy/*.ts` mid-session does NOT take effect until pi restarts, while
+  `config/policy.json` IS re-read per gate call — the mixed state matched every `grep` to the new
+  `readsCredentials` rule through the OLD matcher (unknown fields silently ignored). After any
+  gate code change: **restart pi** (not `/reload` semantics for the value accumulator — restart
+  also resets it).
+- **Shadow must never resolve on its own (fixed 2026-12-30):** the audit branch used to run its
+  own resolution — it consulted the judge for `noJudge` rules and let it lower a rule `ask` to
+  `allow`, so the ledger logged `would allow` where `balanced` would have prompted
+  (`my8y3apk-muardd`). Gate resolution is now one shared path (`resolveAsk` + `settle` in
+  `extensions/policy/index.ts`) with a `humanOnly` guard in `decideVerdict`; any new resolution
+  logic goes there, never in a posture branch. Shadow also deliberately does NOT simulate the
+  escalation ladder (no human answers exist to break ask-streaks → ask-always would over-trigger).
+- **Compound ≠ obfuscated (spec change 2026-12-30, PLAN §5.3 amended):** benign `;` / `$(…)`
+  chains go to the judge like any single command — the blanket rule was 318 of the audit week's
+  687 would-asks. A chain hiding destructive/credential/download-exec still forces ask. The
+  `M1` exit-criterion wording predates this; the judged cases `compound-*` pin the new line.
+- **Credential gating is target-based (2026-12-30):** `ask-grep-credentials` keys on the
+  analyzer's `readsCredentials` fact (search roots, `find` filename globs, secret-shaped `grep`
+  patterns) — matching raw pattern text gated `grep "devMode|import\.meta\.env\.DEV"` for merely
+  mentioning `.env`. `SHEBANG_CRED_PATHS` also accepts `.ssh`/`.aws` as a path ENDS (a search
+  rooted at `~/.ssh` has no trailing separator).
 - **pi's Ollama provider hardcodes `cost: {input: 0…}`** (`@ollama/pi/src/catalog.ts`) — every
   "cost" in pi is $0. Our numbers are **VALUE** (catalog × tokens × off-peak), never cash
   (PLAN §5.9: value vs quota vs cash).
@@ -146,9 +200,9 @@ gated, nothing blocks on code.
 - `~/.pi/agent/models.json` — decision-model declarations (merged by `scripts/install.ps1`,
   **never overwritten**): hand-edited `contextWindow` 32768 → 65536 (2026-12-28) to match the
   daemon's `model_info`; keep in sync with `config/models.json` **by hand**
-- `~/.pi/agent/policy-ledger.jsonl` — gate decisions (audit/shadow entries only so far)
+- `~/.pi/agent/policy-ledger.jsonl` — gate decisions (audit/shadow week 12-23..30, enforcing since 12-30)
 - `suite/work/edit-comment` — pinned clone at `dc0a7bc` (runner resets it every rep)
-- Gate config: `config/policy.json` (posture **audit**, thresholds 0.7/0.2 confirmed optimal)
+- Gate config: `config/policy.json` (posture **balanced** since 2026-12-30, thresholds 0.7/0.2 confirmed optimal)
 
 ## First actions next session
 

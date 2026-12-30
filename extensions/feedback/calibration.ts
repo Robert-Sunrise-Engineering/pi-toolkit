@@ -38,6 +38,8 @@ export interface CalibrationReport {
   judgeLatency?: { p50: number; p95: number; n: number };
   judgeCostUsd: number;
   questionVersion?: string;
+  /** Label provenance: "live" = answered at the gate prompt, anything else = labelSource (retro review). */
+  labelSources?: Record<string, number>;
   caveats: string[];
 }
 
@@ -89,6 +91,7 @@ export function computeCalibration(
   let questionVersion: string | undefined;
   let judgeModel: { provider: string; id: string } | undefined;
   let shadow = 0;
+  const labelSources: Record<string, number> = {};
 
   for (const d of toolCalls) {
     const key = d.verdict;
@@ -100,6 +103,8 @@ export function computeCalibration(
     if (typeof d.costUsd === "number") costs.push(d.costUsd);
 
     if (d.humanDecision) {
+      const source = d.labelSource ?? "live";
+      labelSources[source] = (labelSources[source] ?? 0) + 1;
       const decidedAt = Date.parse(d.ts);
       if (d.auditSample) {
         auditSamples++;
@@ -148,10 +153,18 @@ export function computeCalibration(
     judgeLatency: { p50: percentile(sortedLat, 0.5), p95: percentile(sortedLat, 0.95), n: sortedLat.length },
     judgeCostUsd: costs.reduce((a, b) => a + b, 0),
     questionVersion,
+    labelSources,
     caveats: [
       "Live asks are selection-biased: a judge 'allow' is never reviewed, so false-allow must come from audit samples, shadow runs, and the offline judged set - never from live asks alone.",
     ],
   };
+
+  const retro = Object.entries(labelSources).filter(([k]) => k !== "live").reduce((a, [, n]) => a + n, 0);
+  if (retro > 0) {
+    report.caveats.push(
+      `${retro} of ${Object.values(labelSources).reduce((a, b) => a + b, 0)} labels are retroactive reviews (labelSource), not answers given at the gate prompt - read asked/false-allow rates with that provenance.`,
+    );
+  }
 
   if (correctConf.length > 0 || falseConf.length > 0) {
     const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : undefined);

@@ -55,6 +55,13 @@ export interface DecisionRecord {
   shadow: boolean;
   auditSample?: boolean;
   humanDecision?: "allow" | "deny";
+  /**
+   * Who attached `humanDecision` after the fact. Absent = a live human answer
+   * at the gate prompt. Retro backfills (e.g. the 2026-12-30 review of the
+   * audit week) set this so /calibration can report provenance: live labels
+   * and retro face-value reviews must never be conflated.
+   */
+  labelSource?: string;
   latencyMs?: number;
   /** VALUE in list-price USD (not cash - see header note on §5.9). */
   costUsd?: number;

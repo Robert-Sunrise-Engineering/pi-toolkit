@@ -304,6 +304,7 @@ function matchContextFor(
       path: abs,
       cwd,
       withinCwd: isWithinCwd(abs, cwd),
+      readsCredentials: analysis.readsCredentials,
       environment: trustEnv,
       annotations,
     };
@@ -314,6 +315,7 @@ function matchContextFor(
     input: command,
     cwd,
     withinCwd: !analysis.writesOutsideCwd,
+    readsCredentials: analysis.readsCredentials,
     environment: trustEnv,
     annotations,
   };
@@ -322,7 +324,6 @@ function matchContextFor(
 async function gateCall(p: GateParams): Promise<GateOutcome> {
   const cfg = loadConfig(p.ctx);
   const posture = cfg.posture;
-  const shadow = posture === "audit";
 
   const toolMeta = allTools().find((t) => t.name === p.tool);
   const annotations = toolMeta?.annotations as Record<string, unknown> | undefined;
@@ -374,111 +375,147 @@ async function gateCall(p: GateParams): Promise<GateOutcome> {
     env,
   };
 
-  // --- 0. Shadow/audit: run the pipeline for the log, never block or prompt.
-  if (shadow) {
-    if (resolved === "ask") {
-      const judged = await judgePhase(p, cfg, posture, analysis, env);
-      const outcome = decideVerdict({
-        posture,
-        ruleVerdict: "ask",
-        ruleReason: resolvedReason,
-        judge: judged.ok ? "ok" : "failed",
-        judgeError: judged.error,
-        answers: judged.answers,
-        analysis,
-        env,
-      });
-      return {
-        ...base,
-        pipelineVerdict: outcome.verdict,
-        verdict: "allow",
-        reason: `audit: would ${outcome.verdict} - ${outcome.reason}`,
-        step: outcome.step,
-        recordExtra: judged.recordExtra,
-      };
-    }
-    return { ...base, pipelineVerdict: resolved, verdict: "allow", reason: `audit: would ${resolved} - ${resolvedReason}` };
+  // --- 1. Rule deny (the judge is never consulted) --------------------------
+  if (resolved === "deny") {
+    return settle(p, cfg, posture, base, { computed: "deny", action: "deny", reason: resolvedReason, recordExtra: {} });
   }
-
-  // --- 1. Rule deny ---------------------------------------------------------
-  if (resolved === "deny") return { ...base, verdict: "deny" };
 
   // --- 2. Rule allow / session allow-list -----------------------------------
   if (resolved === "allow" || sessionAllowShapes.has(shapeKey)) {
-    state.sessionAllows++;
-    state.consecutiveAsks = 0;
-    return {
-      ...base,
-      verdict: "allow",
+    return settle(p, cfg, posture, base, {
+      computed: resolved === "allow" ? "allow" : "ask",
+      action: "allow",
       reason: resolved === "allow" ? resolvedReason : "Allowed: session allow-list.",
-      pipelineVerdict: resolved === "allow" ? "allow" : "ask",
-    };
+      recordExtra: {},
+    });
   }
 
-  // --- 3. Ask: judge (unless open posture, ask-always, or a human-only rule) -
-  // Human-only: the judge has no question covering this concern - credential
-  // leakage (noJudge rules, §11 Q8) or an opaque tool whose behaviour we
-  // cannot ground (extension/MCP/codemode, §5.7). Rules can still explicitly
-  // allow-list an opaque tool by name; that path never reaches here.
-  const humanOnly = deciding?.noJudge === true || !BUILTIN_TOOLS.has(p.tool);
-  const skipJudge = posture === "open" || state.askAlways || humanOnly;
-  if (!skipJudge) {
-    const judged = await judgePhase(p, cfg, posture, analysis, env);
-    const outcome = decideVerdict({
-      posture,
-      ruleVerdict: "ask",
-      ruleReason: resolvedReason,
-      judge: judged.ok ? "ok" : "failed",
-      judgeError: judged.error,
-      answers: judged.answers,
-      analysis,
-      env,
-    });
+  // --- 3. Ask: human or judge (identical resolution in every posture) -------
+  const v = await resolveAsk(p, cfg, posture, analysis, env, resolvedReason, deciding);
 
-    if (outcome.verdict === "allow") {
-      // Audit sampling (§5.6d): label 1% of confident judge-allows with a real
-      // human decision so false-allows are observable despite selection bias.
-      if (shouldSampleAudit(posture, shapeKey) && p.hasUI && p.interactive) {
-        return askHuman(p, cfg, analysis, outcome.reason, {
-          pipelineVerdict: "allow",
-          step: outcome.step,
-          auditSample: true,
-          recordExtra: judged.recordExtra,
-          ruleMatched,
-        });
-      }
-      state.sessionAllows++;
-      state.consecutiveAsks = 0;
-      return { ...base, verdict: "allow", reason: outcome.reason, step: outcome.step, recordExtra: judged.recordExtra };
-    }
-
-    if (outcome.verdict === "deny") {
-      state.sessionDenies++;
-      state.consecutiveAsks = 0;
-      return { ...base, verdict: "deny", reason: outcome.reason, step: outcome.step, recordExtra: judged.recordExtra };
-    }
-
-    return askHuman(p, cfg, analysis, outcome.reason, {
-      pipelineVerdict: "ask",
-      step: outcome.step,
-      recordExtra: judged.recordExtra,
+  // Audit sampling (§5.6d): label 1% of confident judge-allows with a real
+  // human decision so false-allows are observable despite selection bias.
+  if (v.computed === "allow" && shouldSampleAudit(posture, shapeKey) && p.hasUI && p.interactive) {
+    return askHuman(p, cfg, analysis, v.reason, {
+      pipelineVerdict: "allow",
+      step: v.step,
+      auditSample: true,
+      recordExtra: v.recordExtra,
       ruleMatched,
     });
   }
 
-  // open posture / ask-always / human-only: straight to the human (fail closed
-  // headless).
-  return askHuman(
-    p,
-    cfg,
-    analysis,
-    state.askAlways
-      ? `${resolvedReason} [ask-always fallback active]`
+  return settle(p, cfg, posture, base, v);
+}
+
+/** What the pipeline computes (rules + analyzer + judge), before any human mapping. */
+interface PipelineResult {
+  /** Recorded as the ledger `verdict` - what the pipeline computed (§5.8). */
+  computed: Action;
+  /** Pre-human resolution after session user-mappings: allow / deny / ask. */
+  action: Action;
+  reason: string;
+  step?: number;
+  recordExtra: Partial<DecisionRecord>;
+}
+
+/**
+ * Resolve an "ask" (rules and allow-lists did not resolve the call): a
+ * human-only concern goes straight to the human, everything else is
+ * adjudicated by the judge (§5.4 steps 2-13).
+ *
+ * SHARED VERBATIM by the shadow and enforcing paths - resolution logic belongs
+ * here, never in a posture branch. The audit week (2026-12-23..30) found the
+ * old shadow branch resolving on its own: it consulted the judge for `noJudge`
+ * rules and let it lower a rule `ask` to `allow`, logging "would allow" where
+ * an enforcing posture would have prompted (decision my8y3apk-muardd).
+ */
+async function resolveAsk(
+  p: GateParams,
+  cfg: LoadedConfig,
+  posture: Posture,
+  analysis: Analysis,
+  env: Environment,
+  ruleReason: string,
+  deciding: Rule | undefined,
+): Promise<PipelineResult> {
+  // Human-only (never the judge): a noJudge rule - credential transcript
+  // leakage (§11 Q8) - or an opaque tool whose behaviour we cannot ground
+  // (extension/MCP/codemode, §5.7). Also the ask-always escalation fallback
+  // (§5.4) and the open posture. Rules can still explicitly allow-list an
+  // opaque tool by name; that path never reaches here.
+  const humanOnly = deciding?.noJudge === true || !BUILTIN_TOOLS.has(p.tool);
+  const skipJudge = posture === "open" || state.askAlways || humanOnly;
+  if (skipJudge) {
+    const reason = state.askAlways
+      ? `${ruleReason} [ask-always fallback active]`
       : humanOnly
-        ? `${resolvedReason} [human-only: the judge has no question for this concern]`
-        : resolvedReason,
-    { pipelineVerdict: "ask", step: 2, recordExtra: {}, ruleMatched },
-  );
+        ? `${ruleReason} [human-only: the judge has no question for this concern]`
+        : ruleReason;
+    // decideVerdict(humanOnly) is a second line of defence: whatever answers
+    // are handed in, it can never lower this to allow (tests pin that).
+    const outcome = decideVerdict({
+      posture,
+      ruleVerdict: "ask",
+      ruleReason: reason,
+      judge: "not-consulted",
+      analysis,
+      env,
+      humanOnly: true,
+    });
+    return { computed: "ask", action: "ask", reason: outcome.reason, step: outcome.step, recordExtra: {} };
+  }
+
+  const judged = await judgePhase(p, cfg, posture, analysis, env);
+  const outcome = decideVerdict({
+    posture,
+    ruleVerdict: "ask",
+    ruleReason,
+    judge: judged.ok ? "ok" : "failed",
+    judgeError: judged.error,
+    answers: judged.answers,
+    analysis,
+    env,
+    humanOnly,
+  });
+  return {
+    computed: outcome.verdict,
+    action: outcome.verdict,
+    reason: outcome.reason,
+    step: outcome.step,
+    recordExtra: judged.recordExtra,
+  };
+}
+
+/**
+ * Map the pipeline result to what the gate enforces: audit/shadow logs the
+ * would-be verdict and never blocks (§5.8), `ask` reaches the human (headless
+ * fail-closed mapping lives inside askHuman). Session bookkeeping only runs
+ * when the gate really enforces - shadow must NOT simulate the escalation
+ * ladder, because no human answers exist there to break ask-streaks and
+ * ask-always would over-trigger, poisoning the audit numbers.
+ */
+function settle(p: GateParams, cfg: LoadedConfig, posture: Posture, base: GateOutcome, v: PipelineResult): GateOutcome {
+  const common = { pipelineVerdict: v.computed, reason: v.reason, step: v.step, recordExtra: v.recordExtra };
+  if (posture === "audit") {
+    return { ...base, ...common, verdict: "allow", reason: `audit: would ${v.computed} - ${v.reason}` };
+  }
+  if (v.action === "allow") {
+    state.sessionAllows++;
+    state.consecutiveAsks = 0;
+    return { ...base, ...common, verdict: "allow" };
+  }
+  if (v.action === "deny") {
+    state.sessionDenies++;
+    state.consecutiveAsks = 0;
+    return { ...base, ...common, verdict: "deny" };
+  }
+  return askHuman(p, cfg, base.analysis, v.reason, {
+    pipelineVerdict: v.computed,
+    step: v.step,
+    recordExtra: v.recordExtra,
+    ruleMatched: base.ruleMatched,
+  });
 }
 
 function shouldSampleAudit(posture: Posture, shapeKey: string): boolean {

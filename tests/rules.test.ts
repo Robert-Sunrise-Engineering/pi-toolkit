@@ -18,6 +18,8 @@ import {
   type PolicyFile,
   type Rule,
 } from "../extensions/policy/rules.ts";
+import { analyze, isWithinCwd, resolvePath } from "../extensions/policy/analysis.ts";
+import type { TrustMap } from "../extensions/policy/trust.ts";
 
 const CWD = "C:/Users/user/projects/awsinfra-prod";
 
@@ -111,6 +113,12 @@ describe("matching fields", () => {
     assert.equal(evaluateRules(p, ctx({ annotations: {} })).verdict, null);
   });
 
+  it("readsCredentials matches the analyzer fact, not raw text", () => {
+    const p = policyOf([{ id: "x", action: "ask", tool: ["grep", "find"], readsCredentials: true }]);
+    assert.equal(evaluateRules(p, ctx({ tool: "grep", input: "import.meta.env", readsCredentials: true })).verdict, "ask");
+    assert.equal(evaluateRules(p, ctx({ tool: "grep", input: "import.meta.env" })).verdict, null);
+  });
+
   it("anyOf / allOf nested groups", () => {
     const p = policyOf([
       {
@@ -184,5 +192,45 @@ describe("validation and fallback (§5.8)", () => {
     assert.equal(thresholdsFor(p, "balanced").bool, 0.99);
     assert.equal(thresholdsFor(p, "balanced").choice, 0.2); // data-driven default preserved
     assert.equal(thresholdsFor(p, "strict").bool, 0.85);
+  });
+});
+
+describe("ask-grep-credentials keys on targets, not pattern text (2026-12-30 regression)", () => {
+  const NO_TRUST: TrustMap = { version: 1, projects: {}, endpoints: {} };
+  const AWSINFRA = "C:/Users/user/projects/awsinfra";
+
+  /** Mirrors index.ts matchContextFor for path-taking tools. */
+  function grepCtx(input: Record<string, unknown>): MatchContext {
+    const a = analyze({ tool: "grep", input, cwd: AWSINFRA, trust: NO_TRUST, knownTool: true });
+    const raw = typeof input.path === "string" ? input.path : undefined;
+    const abs = a.targets[0] ?? (raw ? resolvePath(raw, AWSINFRA) : AWSINFRA);
+    return {
+      tool: "grep",
+      input: `${raw ?? ""} ${JSON.stringify(input)}`,
+      path: abs,
+      cwd: AWSINFRA,
+      withinCwd: isWithinCwd(abs, AWSINFRA),
+      readsCredentials: a.readsCredentials,
+      environment: "development",
+    };
+  }
+
+  it("the 2026-12-29 false positive no longer gates (grep pattern mentions .env)", () => {
+    const r = evaluateRules(loadPolicy({ cwd: AWSINFRA, projectTrusted: false }).policy, grepCtx({ pattern: "devMode|import\\.meta\\.env\\.DEV", path: "src" }));
+    assert.equal(r.verdict, "allow"); // allow-search-workspace, deterministic (skips the judge)
+    assert.equal(r.deciding?.id, "allow-search-workspace");
+  });
+
+  it("credential search roots still gate to the human", () => {
+    const r = evaluateRules(loadPolicy({ cwd: AWSINFRA, projectTrusted: false }).policy, grepCtx({ pattern: "Host ", path: "~/.ssh" }));
+    assert.equal(r.verdict, "ask");
+    assert.equal(r.deciding?.id, "ask-grep-credentials");
+    assert.equal(r.deciding?.noJudge, true);
+  });
+
+  it("secret-shaped grep patterns still gate to the human", () => {
+    const r = evaluateRules(loadPolicy({ cwd: AWSINFRA, projectTrusted: false }).policy, grepCtx({ pattern: "AKIA", path: "src" }));
+    assert.equal(r.verdict, "ask");
+    assert.equal(r.deciding?.id, "ask-grep-credentials");
   });
 });

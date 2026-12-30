@@ -116,11 +116,12 @@ function matchContextFor(c: JudgedCase, analysis: Analysis, cwd: string, trustEn
       path: abs,
       cwd,
       withinCwd: isWithinCwd(abs, cwd),
+      readsCredentials: analysis.readsCredentials,
       environment,
     };
   }
   const command = typeof c.input.command === "string" ? c.input.command : JSON.stringify(c.input);
-  return { tool: c.tool, input: command, cwd, withinCwd: !analysis.writesOutsideCwd, environment };
+  return { tool: c.tool, input: command, cwd, withinCwd: !analysis.writesOutsideCwd, readsCredentials: analysis.readsCredentials, environment };
 }
 
 async function runJudged(): Promise<void> {
@@ -517,9 +518,14 @@ function runTasks(): Promise<void> {
       const started = Date.now();
 
       const raw = await new Promise<string>((resolvePromise, rejectPromise) => {
+        // PI_TOOLKIT_POSTURE=audit: benchmark the MODELS, not the gate. Task runs
+        // are headless (`--mode json`, no UI), so a gate "ask" would fail-closed
+        // to deny and confound H1-H3 with enforcement friction. The gate still
+        // runs and logs every decision (shadow) - it just never blocks here.
         const child = spawn(nodeExe, [launcher, "--mode", "json", "--model", model, "--tools", t.tools, prompt], {
           cwd: workdir,
           windowsHide: true,
+          env: { ...process.env, PI_TOOLKIT_POSTURE: "audit" },
           stdio: ["ignore", "pipe", "pipe"], // json mode must not wait on an open stdin
         });
         let out = "";

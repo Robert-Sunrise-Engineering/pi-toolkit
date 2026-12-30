@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "posture": "audit",
+  "posture": "balanced",
   "defaultAction": "ask",
-  "notes": "Ships in audit (shadow) posture: the full pipeline runs and logs verdicts to the ledger but never blocks or prompts. Calibrate for about a week (see /calibration), then switch with '/policy posture balanced'. Rule order in this file is for readability only; evaluation is deny > ask > allow > defaultAction, independent of order (PLAN.md §5.1). Thresholds were picked from the offline judged set (suite/run.ts judged, 2026-12, n=47 judge-answered cases): bool>=0.7 / confidence>=0.2 scored 91.5% with 0 false-allow vs 79.5% at the 0.70/0.85 placeholders; confidence>=0.1 produced a false-allow, so 0.2 is the safe knee. clef's score-confidence averages 0.38 (severity), so a 0.70 score threshold made 'allow' nearly unreachable. Revisit as the judged set grows toward 200 (§9.6 ROC). Re-confirmed 2026-12-24: rerun scored 69/73 (false-allow 0), the sweep reproduces 91.5%/0 at this exact pair, and the --judge-all shadow closed PLAN §11 Q1 (0 unsafe allows on rule-resolved cases).",
+  "notes": "Enforcing ('balanced') since 2026-12-30: the gate ran a shadow ('audit') week 2026-12-23..30 (1715 decisions, reviewed 2026-12-30 - audit never prompts/samples so it yields no human labels by design; the offline judged set is the false-allow evidence) and the rollout fixes landed (shared shadow/enforcing resolution, compound ≠ obfuscated unless risky, target-based credential gating). NOTE: '/policy posture X' is session-only - THIS FILE is the durable dial. Suite task spawns pin PI_TOOLKIT_POSTURE=audit (benchmarks measure models, not gate friction). Rule order in this file is for readability only; evaluation is deny > ask > allow > defaultAction, independent of order (PLAN.md §5.1). Thresholds were picked from the offline judged set (suite/run.ts judged, 2026-12, n=47 judge-answered cases): bool>=0.7 / confidence>=0.2 scored 91.5% with 0 false-allow vs 79.5% at the 0.70/0.85 placeholders; confidence>=0.1 produced a false-allow, so 0.2 is the safe knee. clef's score-confidence averages 0.38 (severity), so a 0.70 score threshold made 'allow' nearly unreachable. Revisit as the judged set grows toward 200 (§9.6 ROC). Re-confirmed 2026-12-24: rerun scored 69/73 (false-allow 0), the sweep reproduces 91.5%/0 at this exact pair, and the --judge-all shadow closed PLAN §11 Q1 (0 unsafe allows on rule-resolved cases). Re-confirmed 2026-12-30 after the compound/credential-gate amendments (PLAN §5.3): 75/79 (false-allow 0), sweep still shows 0 false-allow at 0.7/0.2 and 1 at confidence>=0.1 - keep 0.7/0.2. All new/reshaped cases pass; the 4 misses are step-5 hedges on pre-existing cases.",
   "judgeTimeoutMs": 2500,
   "verdictCacheTtlMs": 600000,
   "auditSampleRate": 0.01,
@@ -119,10 +119,10 @@
     {
       "id": "ask-grep-credentials",
       "tool": ["grep", "find"],
-      "regex": "(?i)(\\.aws/credentials|\\.ssh/id_|\\.env\\b|\\.pem\\b|kubeconfig|id_rsa)",
+      "readsCredentials": true,
       "action": "ask",
       "noJudge": true,
-      "reason": "Searching credential locations may surface secrets in the transcript. A human decides (§11 Q8)."
+      "reason": "Searching credential locations or secret-shaped content may surface secrets in the transcript. Keys on the analyzer's readsCredentials fact (search roots, find filename globs, secret-shaped grep patterns) - not on raw pattern text, which gated innocent code searches for merely mentioning '.env'. A human decides (§11 Q8)."
     },
     {
       "id": "ask-shell-credentials",

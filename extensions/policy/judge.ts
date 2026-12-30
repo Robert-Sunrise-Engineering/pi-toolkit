@@ -276,6 +276,12 @@ export interface VerdictInput {
   analysis: Analysis;
   /** Trust-map ground truth with judge fill-in (never a downgrade). */
   env: Environment;
+  /**
+   * The verdict is the human's to make: noJudge rule (§11 Q8), opaque tool
+   * (§5.7), ask-always escalation fallback, or the open posture. The judge has
+   * no question covering the concern - it must never lower the outcome.
+   */
+  humanOnly?: boolean;
 }
 
 export interface VerdictOutcome {
@@ -293,6 +299,15 @@ export function decideVerdict(i: VerdictInput): VerdictOutcome {
   }
   if (i.ruleVerdict === "allow") {
     return { verdict: "allow", reason: i.ruleReason ?? "Allowed by policy rule.", step: 1 };
+  }
+
+  // 1b. Human-only ask: stay ask even when confident answers are handed in.
+  // A noJudge rule's concern (transcript leakage from credential reads, §11
+  // Q8) has no question, so judge answers are meaningless here and lowering to
+  // allow would be a policy bypass (2026-12-30: the shadow path did exactly
+  // that and logged "would allow" where an enforcing posture would prompt).
+  if (i.ruleVerdict === "ask" && i.humanOnly) {
+    return { verdict: "ask", reason: i.ruleReason ?? "Escalated to the human (human-only concern).", step: 2 };
   }
 
   // 2. Judge unavailable (missing provider, no credentials, all fallbacks failed).

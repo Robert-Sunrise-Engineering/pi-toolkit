@@ -139,6 +139,21 @@ describe("computeCalibration", () => {
     assert.equal(r.shadowDecisions, 1);
     assert.equal(r.totalDecisions, 2);
   });
+
+  it("reports label provenance: live vs retro labelSource, with a caveat (2026-12-30 backfill)", () => {
+    const records: LedgerRecord[] = [
+      decision({ humanDecision: "allow" }), // live (no labelSource)
+      decision({ humanDecision: "allow", labelSource: "retro-assistant-2026-12-30" }),
+      decision({ humanDecision: "deny", labelSource: "retro-assistant-2026-12-30" }),
+      decision(), // unlabeled
+    ];
+    const r = computeCalibration(records);
+    assert.deepEqual(r.labelSources, { live: 1, "retro-assistant-2026-12-30": 2 });
+    assert.ok(r.caveats.some((c) => c.includes("retroactive") && c.includes("2 of 3")), r.caveats.join(" | "));
+    // No retro labels -> no provenance caveat.
+    const clean = computeCalibration([decision({ humanDecision: "allow" })]);
+    assert.ok(!clean.caveats.some((c) => c.includes("retroactive")));
+  });
 });
 
 describe("rule proposals (§5.6c)", () => {

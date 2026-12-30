@@ -7,8 +7,8 @@ world-class development, research, and agentic harness on Ollama Cloud.
 
 **Implemented — PLAN.md milestones M0–M6 are built, tested (183 unit tests) and installed** via
 `scripts/install.ps1` (junctions into `~/.pi/agent/extensions/`, decision models merged into
-`~/.pi/agent/models.json`). The gate currently runs in **`audit` (shadow) posture**: the full
-pipeline executes and every verdict is written to the ledger, but nothing blocks or prompts yet.
+`~/.pi/agent/models.json`). The gate currently runs in **`balanced` posture** (since 2026-12-30; before that a shadow `audit`
+week where every verdict was written to the ledger but nothing blocked or prompted).
 See [`PLAN.md`](./PLAN.md) for architecture, specs, and the milestone list — and
 **[`NEXT.md`](./NEXT.md) for the session handoff: current state, queue, and gotchas.**
 
@@ -24,8 +24,9 @@ What exists today:
   does not. That enables fail-closed escalation, which is why this can be *stricter* than what
   Claude Code was doing, not merely equivalent.
 - **Policy gate** (`extensions/policy/`) — rules → decision model → human, on pi's `tool_call` /
-  `user_bash` events; deny > ask > allow precedence, obfuscation and compound-command detection,
-  credential-path gating, short-TTL verdict cache, audit sampling, redacted ledger.
+  `user_bash` events; deny > ask > allow precedence, obfuscation and risky-compound detection,
+  credential-path gating, short-TTL verdict cache, audit sampling, redacted ledger. Enforcing
+  (`balanced`) since 2026-12-30, after a shadow (`audit`) week + offline judged-set review.
 - **Trust map** (`config/environments.json`) — project → environment ground truth (never
   `trust.json`, which pi reserves). Unknown paths are treated as production.
 - **Judge** — `clef-2:cloud` on the local Ollama daemon, fallback `clef:cloud`, then ask the human;
@@ -68,8 +69,10 @@ from your actual charges - the daemon relays counts only, so derivation needs th
 Inside pi: `/policy status`, `/policy why <cmd>`, `/policy posture audit|balanced|strict|open`,
 `/policy propose`, `/policy review`, `/calibration`, `/suite status`.
 
-**Rollout:** keep the gate in `audit` posture for about a week, review the numbers with
-`/calibration`, then `/policy posture balanced` to start enforcing.
+**Rollout (completed 2026-12-30):** the gate ran in `audit` posture for a week, the numbers were
+reviewed (no labels by design → judged set as the false-allow evidence), then flipped to
+`balanced` **durable in `config/policy.json`** (note: `/policy posture X` is session-only).
+Suite `tasks` pin `PI_TOOLKIT_POSTURE=audit` so benchmarks measure models, not gate friction.
 
 - **Three currencies, never conflated (PLAN.md §5.9):** *value* = list-price equivalent
   (`valueUsd`, what your allowance plan is metered in) · *quota* = allowance burn rate and
