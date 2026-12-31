@@ -62,6 +62,16 @@ function sessionStatePath(): string {
 
 let sessionValue = { input: 0, output: 0, cacheRead: 0, usd: 0 };
 
+// Periodic in-session quota snapshot (PLAN.md §5.9 H6b): value/quotum needs
+// >=2 snapshots INSIDE one pi session, but session_start writes only the
+// value=0 baseline and nothing else sampled mid-session - so no interval could
+// ever form (2026-12-30: "0/2 same-session intervals" forever, sessions 1-2h
+// long with exactly one snapshot each). message_end is the only event that
+// reliably fires during real usage: sample at most once per interval,
+// fire-and-forget so a dead gateway can never break a message.
+let lastQuotaSnapshotAt = 0;
+const QUOTA_SNAPSHOT_INTERVAL_MS = 10 * 60_000;
+
 function accumulateValue(message: {
   model?: unknown;
   usage?: { input?: number; output?: number; cacheRead?: number } | null | undefined;
@@ -238,10 +248,25 @@ function proposeThresholds(factor: number, reason: string, report: CalibrationRe
 }
 
 export default function (pi: ExtensionAPI) {
-  // Value accumulation for quota snapshots (PLAN.md §5.9).
-  pi.on("message_end", (event) => {
+  // Value accumulation + periodic quota snapshot (PLAN.md §5.9).
+  pi.on("message_end", (event, ctx) => {
     if (event.message.role !== "assistant") return;
     accumulateValue(event.message as { model?: unknown; usage?: { input?: number; output?: number; cacheRead?: number } });
+    const now = Date.now();
+    if (now - lastQuotaSnapshotAt < QUOTA_SNAPSHOT_INTERVAL_MS) return;
+    lastQuotaSnapshotAt = now;
+    void (async () => {
+      try {
+        const roles = loadRoles();
+        const spend = await loadSpendReport(roles, { timeoutMs: 2500 });
+        if (!spend.snapshot) return;
+        spend.snapshot.sessionId = safe(() => ctx.sessionManager.getSessionId(), spend.snapshot.sessionId);
+        spend.snapshot.valueUsd = sessionValue.usd;
+        trackQuota(spend.snapshot, { offPeak: roles.offPeak ?? DEFAULT_OFFPEAK });
+      } catch {
+        /* a quota sample must never surface from the message path */
+      }
+    })();
   });
 
   // Drift detection on session start (§8.2): report file always, notify only
@@ -249,6 +274,9 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (event, ctx) => {
     // A new session starts a new value counter (a reload continues the same one).
     if (event.reason !== "reload") sessionValue = { input: 0, output: 0, cacheRead: 0, usd: 0 };
+    // First periodic sample comes a full interval after start - the baseline
+    // below (value=0) is the interval's left edge.
+    lastQuotaSnapshotAt = Date.now();
     if (event.reason === "reload" && process.env.PI_TOOLKIT_NO_DRIFT) return;
     try {
       const report = await runDrift(ctx, 2500);
