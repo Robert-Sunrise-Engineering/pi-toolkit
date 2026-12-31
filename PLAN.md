@@ -194,8 +194,14 @@ Off-peak pricing applies outside 12:00–18:00 UTC on weekdays, and all day on w
 | strong | `kimi-k3.1-pro` / `kimi-k3` | $2.00 / $3.00 | | $10 / $15 | 1M | frontier |
 
 **Cost-accounting caveat:** pi charges cost using the model's catalog price, which is the on-peak
-price. The ledger's own cost estimates must apply the off-peak multiplier; otherwise off-peak
-comparisons (H6) are wrong.
+price. Off-peak accounting must apply the off-peak price **only to models that actually have one**:
+the published table carries an `(Off-Peak)` row (input/cached/output) for `deepseek-v4.1-flash` and
+`deepseek-v4-pro` only - every other model is flat and keeps its list price off-peak. `roles.json`
+catalog entries therefore carry `offPeakInput/offPeakCached/offPeakOutput` where published and
+nothing otherwise; `effectivePriceFor`/`catalogValueUsd` (router/roles.ts) are the single price
+resolver for value accounting. **Fixed 2026-12-30:** the old blanket `offPeak.multiplier` (0.5)
+was applied to every model, undercounting non-deepseek models 2× off-peak and inverting H3's
+off-peak reading (see §9).
 
 ### 1.5 Local Ollama daemon is running and cloud-capable
 
@@ -1013,7 +1019,7 @@ quantities must never be conflated:
 
 | Word | Definition | Where it lives |
 |---|---|---|
-| **value** | list-price equivalent USD = catalog price × tokens × off-peak multiplier. Plan-independent: the unit for H1/H2/H6 comparisons, judge budgeting, and suite scoring. Historically called "cost" in this document and in the ledger field `costUsd`. | `roles.json` catalog; ledger `costUsd` (documented as value); suite result field `valueUsd` + `basis` |
+| **value** | list-price equivalent USD = catalog price × tokens, with the published off-peak row applied ONLY to models that have one (deepseek today - `effectivePriceFor`; flat models are never discounted off-peak). Plan-independent: the unit for H1/H2/H6 comparisons, judge budgeting, and suite scoring. Historically called "cost" in this document and in the ledger field `costUsd`. | `roles.json` catalog; ledger `costUsd` (documented as value); suite result field `valueUsd` + `basis` |
 | **quota** | `included.{session,weekly}.remaining_percent` - the scarce resource, keyless from the local gateway (`GET /api/balance`). Burn rate = OLS slope over the **current reset window only** (grouped by `resets_at`, so a refill can never read as negative burn); **RISK** when projected time-to-zero < time-to-reset. | `extensions/feedback/quota.ts`; history at `~/.pi/agent/pi-toolkit/balance-history.jsonl` (recorded on `session_start` and every drift run) |
 | **cash** | money actually paid: `purchased.balance_usd` (0 today); becomes real only after the allowance runs out. | gateway `/api/balance` |
 
@@ -1034,7 +1040,7 @@ and the drift CLI as `value/quotum:`, `H6a off-peak metering:`, `plan terms:` li
 - **H6b** - plan size in list USD per 1% of quota, which lets every report speak in "% of quota"
   and turns the gate budget into quota terms ("10k judge checks ≈ $0.76 ≈ X% of a full quota").
   → `computeValuePerPercent`, KEYLESS: the feedback extension accumulates session value from
-  `message_end` usage × roles catalog price × off-peak (Ollama reports cost 0), stored on each
+  `message_end` usage × roles catalog price (per-model off-peak: deepseek's published off-peak row only, flat models at list - Ollama reports cost 0), stored on each
   snapshot as `valueUsd` + `sessionId`; pooled `ΣΔvalue / ΣΔpp` over same-session,
   same-window pairs only. Needs ≥2 intervals / ≥0.5pp; an API key would cross-check it against
   `usage_usd` but is no longer required.
@@ -1225,10 +1231,12 @@ skipped", never to a false alarm; a changed price is reported for review, never 
 bearer-authenticated with `OLLAMA_API_KEY` reports **what we were actually charged** per model
 (`usage_usd`, `input_tokens`, `cached_input_tokens`, `output_tokens`, hourly buckets for `24h`).
 `extensions/feedback/spend.ts` subtracts the snapshot-priced part of the bill (cached + output)
-and solves the rest for the input price. The unknown on/off-peak multiplier turns the point into
+and solves the rest for the input price. The unknown peak multiplier turns the point into
 an INTERVAL `[P(1), P(mult)]`, and we alarm (`SPEND DRIFT`) only when that interval is **disjoint**
 from the snapshot band `[mult*P_snap, P_snap]` - overlap (including "can't tell the peak mix")
-is `ok`. The `24h` range has hour granularity, so full on-peak hours (weekday 12:00-18:00 UTC)
+is `ok`. `mult` is the catalog off-peak multiplier **only for models with a published `(Off-Peak)`
+row**; a flat-priced model always uses `mult = 1` (its band collapses to ±tol - fixed 2026-12-30,
+the old blanket multiplier masked half-list bills for flat models). The `24h` range has hour granularity, so full on-peak hours (weekday 12:00-18:00 UTC)
 are isolated where `m == 1` is known and the test becomes a tight point comparison; below
 `minTokens` non-cached input the row is `insufficient`, never a verdict. No key / API failure /
 shape change degrades to a note in the report - the list-price alarm above still runs.
@@ -1245,7 +1253,9 @@ So the spend report is layered (`buildSpendReport` in `spend.ts`):
    remaining** keylessly, and runs full price derivation automatically IF a daemon ever relays
    `usage_usd`/tokens;
 2. **ollama.com/api/usage with `OLLAMA_API_KEY`** - consulted only when a key exists AND the
-   gateway cannot derive prices (the case today);
+   gateway cannot derive prices (the case today). **Decision 2026-12-30: no direct key will be
+   provisioned** (we use the gateway API) - this path stays as dormant code, not a plan item;
+   all price conclusions come from quota burn vs per-model list value;
 3. neither - the report states why; the list-price alarm is unaffected.
 
 **Response:** write a drift report and surface it with `/suite status`. Never auto-swap.
@@ -1425,6 +1435,11 @@ The user reports (from Claude Code experience, which we treat as prior evidence,
   - **H3 NOT SUPPORTED (n=3):** with the fixed spec deepseek scores 3/3 (tie - its round-1
     "quality edge" was never real, the round-1 0 was the bad prompt) yet costs **45% more** than
     mimo ($0.0058 vs $0.0040). Score ≥ fails to separate, USD ≤ fails outright.
+  - **H3 CORRECTION (2026-12-30, value-math bug):** those numbers applied the blanket 0.5
+    off-peak multiplier to BOTH models, but only deepseek has an off-peak row. Deepseek's $0.0058
+    is correct off-peak; mimo's real off-peak value is $0.0080 (no discount). Corrected: deepseek
+    is **~27% cheaper off-peak** (so the off-peak half of H3 IS supported) and ~45% dearer
+    **on-peak** ($0.0116 vs $0.0080) - which is what the 45% figure really measured. See §1.4.
   - **Task fix validated:** all four models score 3/3 with the shebang guard passing on every rep
     (`first line ... keeps /^#!/`) - round-1's score inversion cannot recur, and deepseek's
     round-1 refusal is confirmed as a spec artifact rather than model behavior.
@@ -1432,6 +1447,30 @@ The user reports (from Claude Code experience, which we treat as prior evidence,
   an LLM-judge rubric scorer. Until it exists, `plan-s3` / `review-policy` keep `score: null` and
   any H4 read would be manual eyeballing of the stored `answer` fields - explicitly chosen not to
   do that now.
+
+**External standardized benchmarks (web check, 2026-12-30) — context for the suite, not a
+replacement:** the suite's task set is tiny; these are the independent leaderboard numbers for the
+lineup. Same index version (`AA Intelligence Index v5.1.1`, Dec 2026) and same harness per row.
+
+| model | AA Intelligence Index | Terminal-Bench 4.1 | AA cost/task | list in/out per 1M |
+|---|---|---|---|---|
+| `deepseek-v4.1-flash:1214` | **40** (max) | **57.0%** official (Claude Code max); 44.9% Vals mini-swe-agent | $1.17 | $0.30/$1.20 (**off-peak $0.15/$0.60**) |
+| `mimo-v2.6-pro` | 27 | 35.9% (AA) / 27.0% official (mini-swe) | $0.32 | $0.435/$0.87 flat |
+| `mimo-v2.6-flash` | ~27 (26.7-27 aggregators; AA page unrated) | 23.7% (AA) / 16.1% (BenchmarkList) | n/a | $0.14/$0.28 flat |
+| `mistral-large-4` | 24 | 27.6% official / 26.3% Vals | $1.79 | $0.70/$2.10 flat |
+| `beam` | **15** (bottom quartile) | 6.4% official Harbor / 4.0% Vals | $0.38 | $0.125/$0.40 flat |
+| `minimax-m3.1-flash` | not rated on v5.1.1 | TB 4.0: 38.1 vendor / 25.3 Vals | n/a | $0.15/$0.60 flat |
+
+Sources: Artificial Analysis model + comparison pages, Harbor Terminal-Bench leaderboard, Vals AI,
+TheOpenWeights, llmleaderboard. **Caveats:** index versions are not comparable (Xiaomi's headline
+"46.32" is AA v4.3, Sept 2026 - current v5.1.1 says 27); Terminal-Bench depends heavily on harness
+(deepseek: 61.1 vendor / 57.0 official / 44.95 independent); AA cost/task uses AA's own token mix
+(deepseek is very verbose there: 292k output tokens/task, 22 min/task).
+**Takeaways for the bindings:** deepseek is a tier above the rest of the lineup (and the only
+model with an off-peak price - it is the one model where off-peak routing saves real list cost);
+beam is bottom-of-board (matches H2 - drop from `scout`); MiMo-Pro vs Flash is ~tie on the index,
+Pro's edge is agentic terminal work; Mistral Large 4 is a poor planner fallback (AA 24 at
+$1.79/task vs Pro 27 at $0.32).
 
 **Explicit caution from prior evidence:** the user's observation that `mimo` beat `minimax` *in
 Claude Code* may be a harness artefact. pi's system prompt, tool schemas, and tool-call formatting

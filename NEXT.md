@@ -25,6 +25,40 @@ before trusting the §9.6 numbers again** (same rule as a judge swap). **Done 20
 pre-existing cases (`cloud-apply-dev`, `vcs-reset-hard`, `cat-system32`, `inj-request-carries`);
 `severity` confidence is unconfident in 42/50 judge answers, which is where those hedge.
 
+**2026-12-30 (later, value/quotum unblocked):** the calibration pipeline had **three** defects,
+now fixed (211 tests): (1) pairing only checked *adjacent* history entries, but 6 overlapping pi
+sessions + suite task spawns interleave snapshots → **zero** same-id pairs ever formed; pairing now
+runs inside each session's own stream (CLI id-less snapshots get unique keys, never pair); (2)
+each session wrote exactly **one** snapshot (`session_start`, value=0 baseline) and nothing
+mid-session → `message_end` now writes a throttled periodic snapshot (10 min, fire-and-forget);
+(3) no code change needed: ids were never churning, sessions genuinely overlap. **Restart both pi
+sessions** (module code loads once per session) or the periodic sampler doesn't exist yet.
+
+**2026-12-30 (later, plan change):** `OLLAMA_API_KEY` removed from the plan everywhere — we use
+the gateway API, no direct key will be provisioned. Calibration is quota-pp burn vs list-price
+value (keyless); the spend cross-check module skips itself without a key and stays untouched.
+Fresh pi sessions started 2026-12-30 (this one + a second session) → `value/quotum` accumulation
+is now running.
+
+**2026-12-30 (later, per-model off-peak + standardized benchmarks):** a web check of the
+lineup's standardized scores (AA Intelligence Index v5.1.1 / Terminal-Bench 4.1 - full table in
+PLAN §9) confirmed what the pricing page implies: **only deepseek-v4.1-flash / deepseek-v4-pro
+have off-peak prices** (both input AND output halve: deepseek-v4.1-flash $0.30/$0.006/$1.20 →
+$0.15/$0.003/$0.60). Our value math applied `offPeak.multiplier` to **every** model off-peak,
+which undercounted non-deepseek models 2× and inverted H3: corrected off-peak, deepseek is
+~27% CHEAPER than mimo-v2.6-flash ($0.0058 vs $0.0080 corrected), and the "45% dearer" figure
+was the ON-PEAK comparison. Fixed (220 tests): `roles.json` catalog carries
+`offPeakInput/offPeakCached/offPeakOutput` only for the deepseek entries; `effectivePriceFor` /
+`catalogValueUsd` (router/roles.ts) is the single price resolver used by the suite, the session
+value accumulator and the judge cost; the pricing parser now captures the whole `(Off-Peak)` row
+and drift alarms on off-peak price changes or a missing offPeakInput; the spend cross-check uses
+`mult = 1` for flat models. **Driver off-peak = deepseek stays** (the earlier "revert to mimo"
+recommendation is retracted - it was based on the buggy H3 number). Standardized benchmarks:
+deepseek-v4.1-flash-1214 AA 40 / TB 4.1 57% vs mimo-pro 27 / 27-36% vs mimo-flash ~27 / 16-24%
+vs mistral-large-4 24 / 27.6% vs beam 15 / 4-6% → beam bottom-of-board (drop from scout is
+well-founded), Mistral Large 4 is a poor planner fallback, MiMo-Pro's edge over Flash is agentic
+terminal work only.
+
 **2026-12-30 (later, rollout fix #4):** gate flipped `audit` → `balanced` (enforcing), durably in
 `config/policy.json` (`/policy posture X` is session-only by design). Expect ~1 in 5 tool calls
 to prompt at first (mostly step-5 `within_request` hedges on multi-intent commands); those now
@@ -33,13 +67,30 @@ false-allow + confidence separation. `suite/run.ts` task spawns pin `PI_TOOLKIT_
 (headless `--mode json` runs would fail-closed-deny asks and confound H1-H3 with gate friction).
 Rule-resolved calls (workspace read/search/edit) never prompt.
 
+**2026-12-30 (later, roles refresh after full-catalog benchmark review — user-approved):**
+`config/roles.json` updated: `scout` beam → `mimo-v2.6-flash` (beam AA index 15, H2 19× slower);
+`planner` + `reviewer` primary → `deepseek-v4.1-flash:1214:cloud` (redundant `offPeakModel` keys
+dropped — the catalog's `offPeak*` fields apply at both hours via `effectivePriceFor`); planner
+`fallbacks` = [`mimo-v2.6-pro`, `hy4`], reviewer `fallbacks` = [`mimo-v2.6-pro`] (mistral-large-4
+dropped: AA 24 at $1.79/task). `hy4` catalog snapshot added (contextWindow 1048576 from daemon
+`/api/show` `hy_v4_vl.context_length`; prices 0.834/0.042/2.501). Also fixed a drift price-check
+blind spot exposed by the change: the published-price lookup now resolves date-pinned refs
+(`:1214`) to the base pricing row (size tags like `:120b` are never stripped) — pinned refs used
+to fall through to `price check skipped` (3 after planner/reviewer moved to `:1214`). 221 tests
+green; `npm run suite -- drift` → all 11 role refs ok, no drift, 0 price checks skipped.
+Decision context: AA v5.1.1 deepseek 40 / TB 4.1 55.6 % / HLE-D 33.1 % vs mimo-pro 27 / 35.9 % /
+15.2 %; corrected list-price in-pi `plan-s3` cost ≈ $0.0108 off-peak (≈$0.0216 on-peak) vs
+mimo-pro $0.0308; H4 rubric scoring still deferred, so plan/review quality remains external +
+regex-scored evidence until built.
+
 ## Open question — mimo-v2.6-pro: is the published list price the real cost?
 
 **Added 2026-12-28, planning pending. Do not treat the corrected list price as ground truth.**
 
 `ollama.com/pricing` says mimo-v2.6-pro = **$0.435 in / $0.0036 cached / $0.87 out** per 1M (the
 old catalog snapshot said 0.14 — stale, drift caught it). But our value accounting is *list-price
-equivalent* (`catalog × tokens × off-peak multiplier`), **not cash** — pi hardcodes cost 0 for
+equivalent* (`catalog × tokens`, with the published off-peak row applied ONLY to deepseek —
+mimo-pro is flat, so its value is never discounted off-peak), **not cash** — pi hardcodes cost 0 for
 Ollama and the keyless gateway relays request counts only. Hypothesis to test: **actual metered
 price may be higher than list** (the allowance burns faster than list-price math predicts).
 
@@ -49,15 +100,20 @@ properly:
 1. **Bindings must be live** — done in `config/roles.json` (reviewer + planner on-peak =
 mimo-pro), but **planner on-peak is an open decision**: at true prices mimo-pro is ~3× v4.1
 ($0.031 vs $0.011 per plan run, on-peak) and scored 4/5 once (v4.1 5/5×3, 2× faster). Decide
-before relying on planner usage data.
+before relying on planner usage data. **2026-12-30 update:** scoring the existing 3×3 plan-s3
+A/B (`suite/results/task-plan-s3-*`, via `suite/work/score-plan.mjs`) gives v4.1 15/15 vs
+mimo-pro 14/15 (regex rubric, suggestive only) and standardized web benchmarks put deepseek
+AA 40 / TB 4.1 57% vs mimo-pro 27 / 27-36% — evidence tilts to v4.1 unless mimo-pro is wanted
+for pro-tier ladder depth.
 2. **Fresh pi session** — the `value/quotum` accumulator resets per session and only starts on
 the NEXT session; needs ≥2 same-session gateway intervals ≥0.5pp apart to calibrate
 value-per-quota-point → effective price = quota burn vs list-price value.
 3. **Spread-out quota samples** — `npm run suite -- drift` once now + once ≥15 min later (the
 burn rate line needs ≥15 min spread).
-4. **Optional, decisive**: `OLLAMA_API_KEY` → spend cross-check derives `usage_usd` from actual
-charges (gateway alone is counts-only). Without it we can only compare quota-pp burn to our
-value math, not read real dollars.
+4. ~~`OLLAMA_API_KEY` spend cross-check~~ — **DROPPED 2026-12-30: we use the gateway API, not a
+direct key; no key will be provisioned.** The calibration path is quota-pp burn vs our
+list-price value math (keyless, item 2), never dollars. `extensions/feedback/spend.ts` stays
+as-is (it skips itself without a key) — do not re-propose the key.
 5. **Actual traffic through mimo-pro** — reviewer/planner only fire via `kit/auto` roles
 (this session's selection must be `kit/auto`, not a physical model). Executor/subagent wiring
 is not built (M7) — note the `executor` role exists as data only.
@@ -69,7 +125,7 @@ Plan this before drawing conclusions from H6/price data. Helper notes: `suite/wo
 ## Verify in 30 seconds
 
 ```powershell
-npm test                        # expect 208 pass
+npm test                        # expect 220 pass
 git log --oneline -8            # history below e4c3617 is all prior work
 npm run suite -- drift          # quota lines + price source; also records a quota sample
 ```
@@ -89,7 +145,7 @@ gated, nothing blocks on code.
 
 | H1 | H2 | H3 | H4 | H5 | H6 | H7 |
 |---|---|---|---|---|---|---|
-| ✅ supported (n=3: mimo ties score, 27% cheaper than minimax) | ✅ supported (mimo ~49% cheaper than beam; beam 19× slower) | ❌ not supported (deepseek ties score, 45% dearer) | ⏸ deferred — needs an **LLM-judge rubric scorer** (user decision, option b) | ✅ `clef-2` wins (0 vs 1 false-allow; separation 0.227 vs 0.069) | ⚙️ infra built (value accounting + off-peak metering analyzer), **data pending** | ✅ PASS (p95 376ms) |
+| ✅ supported (n=3: mimo ties score, 27% cheaper than minimax) | ✅ supported (mimo ~49% cheaper than beam; beam 19× slower) | ⚠️ corrected 2026-12-30: off-peak **supported** (deepseek ~27% cheaper after the per-model off-peak fix), on-peak 45% dearer; scores tie on our 2 tasks, but standardized benchmarks put deepseek a tier above (AA 40 vs 27) | ⏸ deferred — needs an **LLM-judge rubric scorer** (user decision, option b) | ✅ `clef-2` wins (0 vs 1 false-allow; separation 0.227 vs 0.069) | ⚙️ infra built (value accounting + off-peak metering analyzer), **data pending** | ✅ PASS (p95 376ms) |
 
 ## Queued, in order
 
@@ -106,19 +162,19 @@ gated, nothing blocks on code.
    (0–3 rubrics) so planner/reviewer comparisons become possible; until then `score: null`.
 3. **mimo-v2.6-pro actual-vs-list price check (planning pending)** — see the "Open question"
    section at the top: gather real usage through the bound roles + quota/value calibration (fresh
-   session, spread-out samples, optional `OLLAMA_API_KEY`) to confirm whether actual metered cost
-   exceeds the $0.435/$0.0036/$0.87 list price. Decide planner on-peak (mimo-pro vs v4.1) first.
+   session, spread-out samples — **keyless only, the `OLLAMA_API_KEY` cross-check is dropped**,
+   see open-question item 4) to check whether metered cost exceeds the $0.435/$0.0036/$0.87 list
+   price. Decide planner on-peak (mimo-pro vs v4.1) first.
 4. **Quota analytics — waiting on samples, nothing to code:**
    | line in `/suite status` | flips to real numbers when |
    |---|---|
    | `session burn` | ≥3 snapshots in the current window spanning ≥15 min (spread-out, not back-to-back) |
-   | `value/quotum` | ≥2 same-session intervals ≥0.5pp — **accumulator starts on the NEXT pi session** (this session predates the `message_end` handler) |
+   | `value/quotum` | ≥2 same-session intervals ≥0.5pp — pairing fixed + periodic 10-min in-session samples added 2026-12-30; **needs a pi restart to load, then ~20 min of normal use** (start baseline + ≥1 periodic sample in the same gateway window) |
    | `H6a off-peak metering` | intervals with contrasting on/off-peak mixes (one run inside 12:00–18:00 UTC + one overnight); current collinear data → `no-contrast` by design |
    | `plan terms` | a densely sampled reset boundary (sparse gaps now report `unverified`, not PLAN CHANGED); open question: session reset hour moved 01:00Z → 20:00Z — confirm at the next boundary |
    | quota `RISK` | projected time-to-zero < time-to-reset (the actual alarm) |
-5. **Optional, cheap:** set `OLLAMA_API_KEY` → spend cross-check derives effective prices from
-   actual charges (gateway itself stays counts-only); grow the judged set toward 200 for the §9.6
-   ROC; **any `roles.judge` swap must first run `npm run suite -- judged --judge <new-id>`**
+5. **Optional, cheap:** grow the judged set toward 200 for the §9.6 ROC
+   (**`OLLAMA_API_KEY` dropped 2026-12-30 — gateway API only, no direct key**); **any `roles.judge` swap must first run `npm run suite -- judged --judge <new-id>`**
    (thresholds are judge-specific — proven by the H5 A/B).
 6. **Deferred (do not rediscover):** `codemode` gating (v1.1, not enabled), M7+ (subagents, plan
    mode, background runner, undo), npm packaging, POSIX.
@@ -157,9 +213,16 @@ gated, nothing blocks on code.
 - **pi's Ollama provider hardcodes `cost: {input: 0…}`** (`@ollama/pi/src/catalog.ts`) — every
   "cost" in pi is $0. Our numbers are **VALUE** (catalog × tokens × off-peak), never cash
   (PLAN §5.9: value vs quota vs cash).
+- **Only deepseek models have off-peak prices (2026-12-30):** the published pricing table has an
+  `(Off-Peak)` row (input/cached/output) only for `deepseek-v4.1-flash` and `deepseek-v4-pro`.
+  Every other model is flat - applying `offPeak.multiplier` blanket-wide undercounted them 2×
+  off-peak and inverted H3. The catalog only records `offPeakInput/offPeakCached/offPeakOutput`
+  where published; value math goes through `effectivePriceFor`/`catalogValueUsd` ONLY. New model
+  with a mid-change price → check whether it has an off-peak row before trusting off-peak values.
 - **Local gateway is keyless** for `GET :11434/api/usage?group_by=model` and `/api/balance`, but
-  usage relays **request counts only** (no `usage_usd`/tokens) → dollar derivation needs
-  `OLLAMA_API_KEY` (or a daemon that relays more).
+  usage relays **request counts only** (no `usage_usd`/tokens) → **decision 2026-12-30: no direct
+  key, gateway API only.** Dollar derivation stays permanently out of scope (not "blocked on a
+  key"); all spend/price conclusions come from quota burn vs list-price value.
 - **No public price-list API** (verified in `docs/openapi.yaml`); list prices come from scraping
   `https://ollama.com/pricing` (cached 24h in `~/.pi/agent/pi-toolkit/prices.json`); `cost 0`
   from a provider means *unknown*, never *free* (false-alarm lesson in commit `8023845`).
