@@ -246,6 +246,44 @@ describe("computeValuePerPercent", () => {
     ].map(({ valueUsd: _v, ...rest }) => rest)); // suite snapshots carry no value
     assert.equal(keyless.intervals, 0);
   });
+
+  it("pairs inside each session's own stream when sessions interleave (2026-12-30 bug)", () => {
+    // Two pi sessions writing snapshots into the same file: adjacency in the
+    // file is NOT adjacency in a session - the old adjacent-only check found
+    // zero same-id pairs here and value/quotum stayed at "0/2" forever.
+    const r = computeValuePerPercent([
+      v("2026-12-23T19:00:00Z", 80, 0, { sessionId: "a" }),
+      v("2026-12-23T19:10:00Z", 99, 0, { sessionId: "b" }), // b's baseline interleaves
+      v("2026-12-23T19:20:00Z", 79, 0.02, { sessionId: "a" }),
+      v("2026-12-23T19:30:00Z", 98, 0.04, { sessionId: "b" }),
+    ]);
+    // a: 1pp/$0.02, b: 1pp/$0.04 -> 2 intervals, $0.06 / 2pp.
+    assert.equal(r.intervals, 2);
+    assert.ok(Math.abs((r.usdPerPercent ?? 0) - 0.03) < 1e-9, `got ${r.usdPerPercent}`);
+  });
+
+  it("session_start baseline (value 0) + a mid-session sample forms the first interval", () => {
+    const r = computeValuePerPercent([
+      v("2026-12-23T19:00:00Z", 95, 0), // start snapshot, counter just reset
+      v("2026-12-23T19:10:00Z", 90, 0.15), // periodic message_end sample
+      v("2026-12-23T19:20:00Z", 85, 0.30),
+    ]);
+    assert.equal(r.intervals, 2);
+    assert.ok(Math.abs((r.usdPerPercent ?? 0) - 0.03) < 1e-9, `got ${r.usdPerPercent}`);
+  });
+
+  it("id-less CLI snapshots interleaved never break session pairs (and never pair themselves)", () => {
+    const cli = (ts: string, pct: number): QuotaSnapshot => ({ ts, session: { remaining_percent: pct, resets_at: RESET } });
+    const r = computeValuePerPercent([
+      v("2026-12-23T19:00:00Z", 80, 0),
+      cli("2026-12-23T19:05:00Z", 79.5),
+      v("2026-12-23T19:10:00Z", 79, 0.01),
+      cli("2026-12-23T19:15:00Z", 78.5),
+      v("2026-12-23T19:20:00Z", 78, 0.02),
+    ]);
+    assert.equal(r.intervals, 2, "the session's own pairs survive the CLI interleave");
+    assert.ok(Math.abs((r.usdPerPercent ?? 0) - 0.01) < 1e-9, `got ${r.usdPerPercent}`);
+  });
 });
 
 // --- H6a: off-peak metering --------------------------------------------------

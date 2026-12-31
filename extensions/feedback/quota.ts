@@ -253,18 +253,35 @@ export function computeValuePerPercent(
   const minIntervalPp = opts.minIntervalPp ?? 0.05;
   const out: ValuePerPercent = { intervals: 0, totalPp: 0, totalValueUsd: 0 };
 
-  for (let i = 1; i < history.length; i++) {
-    const prev = history[i - 1];
-    const cur = history[i];
-    if (!sameWindow(prev, cur)) continue;
-    if (prev.sessionId !== cur.sessionId) continue; // counter is per pi session
-    if (typeof prev.valueUsd !== "number" || typeof cur.valueUsd !== "number") continue;
-    const dpp = (prev.session!.remaining_percent as number) - (cur.session!.remaining_percent as number);
-    const dval = cur.valueUsd - prev.valueUsd;
-    if (dpp < minIntervalPp || dval < 0) continue;
-    out.intervals++;
-    out.totalPp += dpp;
-    out.totalValueUsd += dval;
+  // Value is cumulative per pi session, and sessions INTERLEAVE in this file
+  // (overlapping interactive sessions + suite task spawns each write their own
+  // id), so pairing runs inside each session's own snapshot stream - adjacency
+  // in the shared file is not adjacency in a session. Fixed 2026-12-30: with
+  // 6 overlapping sessions the adjacency check found ZERO same-id pairs ever,
+  // which is why value/quotum sat at "0/2 intervals" no matter how long it
+  // ran. Snapshots without an id (CLI `suite drift` runs) carry no
+  // per-session counter and can never pair - each gets a unique key.
+  const streams = new Map<string, QuotaSnapshot[]>();
+  history.forEach((s, i) => {
+    const key = s.sessionId ?? `\u0000no-session-${i}`;
+    const arr = streams.get(key);
+    if (arr) arr.push(s);
+    else streams.set(key, [s]);
+  });
+
+  for (const stream of streams.values()) {
+    for (let i = 1; i < stream.length; i++) {
+      const prev = stream[i - 1];
+      const cur = stream[i];
+      if (!sameWindow(prev, cur)) continue;
+      if (typeof prev.valueUsd !== "number" || typeof cur.valueUsd !== "number") continue;
+      const dpp = (prev.session!.remaining_percent as number) - (cur.session!.remaining_percent as number);
+      const dval = cur.valueUsd - prev.valueUsd;
+      if (dpp < minIntervalPp || dval < 0) continue;
+      out.intervals++;
+      out.totalPp += dpp;
+      out.totalValueUsd += dval;
+    }
   }
 
   if (out.intervals < minIntervals || out.totalPp < minTotalPp) {
