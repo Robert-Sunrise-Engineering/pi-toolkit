@@ -181,6 +181,26 @@ describe("computeSpendDrift", () => {
     assert.equal(rows.find((r) => r.model.includes("mimo"))?.status, "ok");
   });
 
+  it("band path: a FLAT-priced model billed at half list is SPEND DRIFT (no off-peak row -> m is always 1)", () => {
+    // 2026-12-30: mimo-v2.6-flash has no off-peak row, so a bill at 0.5x list
+    // is a genuine price discrepancy. The old blanket mult=0.5 widened the
+    // band to [0.5*P, P] and silently masked it.
+    const u30: UsageResponse = {
+      range: "30d",
+      granularity: "day",
+      from: "2026-01-05T00:00:00Z",
+      until: "2026-02-04T00:00:00Z",
+      totals: {
+        groups: [{ model: "mimo-v2.6-flash", usage_usd: billAt(0.07), input_tokens: 100_000, cached_input_tokens: 40_000, output_tokens: 20_000 }],
+      },
+      buckets: [],
+    };
+    const rows = computeSpendDrift(roles, undefined, u30, { minTokens: 20_000 });
+    const row = rows.find((r) => r.model.includes("mimo"));
+    assert.equal(row?.status, "SPEND DRIFT");
+    assert.ok(row?.detail?.includes("LESS"), row?.detail);
+  });
+
   it("too little spend -> insufficient, never a verdict", () => {
     const u30: UsageResponse = {
       range: "30d",

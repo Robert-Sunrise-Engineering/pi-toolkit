@@ -137,7 +137,10 @@ function findLive(live: LiveEntry[], provider: string, id: string): LiveMatch | 
 
 export interface DriftOptions {
   /** Published per-1M prices keyed by model name (ollama.com/pricing). */
-  livePrices?: Record<string, { input: number; output?: number }>;
+  livePrices?: Record<
+    string,
+    { input: number; output?: number; offPeakInput?: number; offPeakOutput?: number }
+  >;
   /** Provenance string for PRICE CHANGED details. */
   priceSource?: string;
   /** Provenance string for the presence check (cloud catalog vs pulled list). */
@@ -146,6 +149,24 @@ export interface DriftOptions {
   spendRows?: DriftReport["spendRows"];
   spendSource?: string;
   spendContext?: string[];
+}
+
+/**
+ * Published-price lookup tolerant of date-style version pins (`:1214`): the
+ * ollama.com table has one row per model, keyed by the base id, while a
+ * pinned role ref keeps its tag after normalizeModelKey. Without this, pinned
+ * refs silently fell through to "price check skipped". Size/name tags
+ * (`:120b`, `:20b`, `:35b-a3b`) are distinct models and are NEVER stripped.
+ */
+function publishedPriceFor(
+  livePrices: DriftOptions["livePrices"],
+  id: string,
+): NonNullable<DriftOptions["livePrices"]>[string] | undefined {
+  const key = normalizeModelKey(id);
+  const hit = livePrices?.[key] ?? livePrices?.[id];
+  if (hit) return hit;
+  const m = /^(.+):\d{3,8}$/.exec(key);
+  return m ? livePrices?.[m[1]] : undefined;
 }
 
 /** Compare roles.json bindings + snapshot against the live catalog. */
@@ -169,7 +190,7 @@ export function computeDrift(roles: RolesFile, live: LiveEntry[], opts: DriftOpt
       const found = findLive(live, provider, id);
       const snapKey = Object.keys(snapshot).find((k) => splitRef(k).id === id) ?? ref;
       const snap = snapshot[snapKey];
-      const published = opts.livePrices?.[normalizeModelKey(id)] ?? opts.livePrices?.[id];
+      const published = publishedPriceFor(opts.livePrices, id);
 
       // 1. Published-price comparison FIRST: it needs only the snapshot and
       //    ollama.com, so it also covers models pi's registry never lists.
@@ -184,6 +205,35 @@ export function computeDrift(roles: RolesFile, live: LiveEntry[], opts: DriftOpt
             model: ref,
             status: "PRICE CHANGED",
             detail: `${MONEY(snap.input)} -> ${MONEY(published.input)} per 1M input (${opts.priceSource ?? "published price"}; value model in the ledger/suite is now wrong)`,
+          });
+          continue;
+        }
+        // Off-peak prices are part of the price (only deepseek-likes have an
+        // (Off-Peak) row; a flat model's value math ignores these fields).
+        const offPeakInputChanged =
+          typeof snap.offPeakInput === "number" &&
+          typeof published.offPeakInput === "number" &&
+          snap.offPeakInput !== published.offPeakInput;
+        const offPeakOutputChanged =
+          typeof snap.offPeakOutput === "number" &&
+          typeof published.offPeakOutput === "number" &&
+          snap.offPeakOutput !== published.offPeakOutput;
+        const offPeakMissing = typeof published.offPeakInput === "number" && snap.offPeakInput === undefined;
+        if (offPeakInputChanged || offPeakOutputChanged) {
+          rows.push({
+            role: roleName,
+            model: ref,
+            status: "PRICE CHANGED",
+            detail: `off-peak ${MONEY(snap.offPeakInput ?? snap.input)} -> ${MONEY(published.offPeakInput ?? published.input)} per 1M input (${opts.priceSource ?? "published price"}; off-peak value accounting is now wrong)`,
+          });
+          continue;
+        }
+        if (offPeakMissing) {
+          rows.push({
+            role: roleName,
+            model: ref,
+            status: "PRICE CHANGED",
+            detail: `${MONEY(published.offPeakInput!)} per 1M input published (off-peak) but roles.json records no offPeakInput - record it or off-peak value undercounts (${opts.priceSource ?? "published price"})`,
           });
           continue;
         }

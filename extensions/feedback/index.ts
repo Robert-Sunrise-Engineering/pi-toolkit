@@ -20,7 +20,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { readLedger, loadProposals, saveProposals, proposalsPath, type Proposal } from "../policy/ledger.ts";
 import { agentDir, repoRoot } from "../policy/rules.ts";
-import { loadRoles, catalogPriceFor, isOffPeak, DEFAULT_OFFPEAK } from "../router/roles.ts";
+import { loadRoles, catalogValueUsd, isOffPeak, DEFAULT_OFFPEAK } from "../router/roles.ts";
 import { computeCalibration, type CalibrationReport } from "./calibration.ts";
 import { computeDrift, formatDrift, type DriftReport, type LiveEntry } from "./drift.ts";
 import { buildLiveCatalog } from "./catalog.ts";
@@ -52,10 +52,12 @@ function sessionStatePath(): string {
 
 // ---------------------------------------------------------------------------
 // Session VALUE accumulator (PLAN.md §5.9): Ollama reports cost 0, so value
-// = tokens x roles.json catalog price x off-peak multiplier - the same math
-// the suite uses. Fed by assistant message_end usage; reset per session
-// (never on reload). Feeds each quota snapshot's `valueUsd`, which is what
-// makes the keyless value/quotum calibration (H6b) possible.
+// = tokens x roles.json catalog price, with the published off-peak row applied
+// ONLY to models that have one (deepseek today - effectivePriceFor; every
+// other model is flat and keeps its list price off-peak). Fed by assistant
+// message_end usage; reset per session (never on reload). Feeds each quota
+// snapshot's `valueUsd`, which is what makes the keyless value/quotum
+// calibration (H6b) possible.
 // ---------------------------------------------------------------------------
 
 let sessionValue = { input: 0, output: 0, cacheRead: 0, usd: 0 };
@@ -67,18 +69,13 @@ function accumulateValue(message: {
   try {
     if (!message?.usage || typeof message.model !== "string") return;
     const roles = loadRoles();
-    const price = catalogPriceFor(roles.catalog ?? {}, message.model);
-    if (!price) return;
     const cfg = roles.offPeak ?? DEFAULT_OFFPEAK;
-    const mult = isOffPeak(new Date(), cfg) ? cfg.multiplier : 1;
-    const input = message.usage.input ?? 0;
-    const output = message.usage.output ?? 0;
-    const cacheRead = message.usage.cacheRead ?? 0;
-    sessionValue.input += input;
-    sessionValue.output += output;
-    sessionValue.cacheRead += cacheRead;
-    sessionValue.usd +=
-      ((input * (price.input ?? 0) + output * (price.output ?? 0) + cacheRead * (price.cached ?? 0)) * mult) / 1_000_000;
+    const usd = catalogValueUsd(roles.catalog ?? {}, message.model, message.usage, isOffPeak(new Date(), cfg));
+    if (usd === undefined) return;
+    sessionValue.input += message.usage.input ?? 0;
+    sessionValue.output += message.usage.output ?? 0;
+    sessionValue.cacheRead += message.usage.cacheRead ?? 0;
+    sessionValue.usd += usd;
   } catch {
     /* value accounting must never break a message */
   }

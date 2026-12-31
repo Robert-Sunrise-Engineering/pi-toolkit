@@ -42,8 +42,14 @@ export interface PriceRow {
   input: number;
   cached?: number;
   output?: number;
-  /** Present when the page has a separate "(Off-Peak)" row for this model. */
+  /**
+   * Present when the page has a separate "(Off-Peak)" row for this model.
+   * Only peak-priced models carry one (deepseek-v4.1-flash, deepseek-v4-pro
+   * as of 2026-12-30); its cells are input/cached/output like the main row.
+   */
   offPeakInput?: number;
+  offPeakCached?: number;
+  offPeakOutput?: number;
 }
 
 export type PriceTable = Record<string, PriceRow>;
@@ -63,7 +69,7 @@ export type PriceTable = Record<string, PriceRow>;
  */
 export function parsePricingHtml(html: string): PriceTable {
   const out: PriceTable = {};
-  const offPeakPending: Array<{ name: string; input: number }> = [];
+  const offPeakPending: Array<{ name: string; input: number; cached?: number; output?: number }> = [];
   const rows = html.match(/<tr[\s\S]*?<\/tr>/g) ?? [];
 
   const cellMoney = (cells: string[], i: number): number | undefined => {
@@ -83,7 +89,7 @@ export function parsePricingHtml(html: string): PriceTable {
     if (input === undefined) continue;
 
     if (/off-peak/i.test(cells[0])) {
-      offPeakPending.push({ name, input });
+      offPeakPending.push({ name, input, cached: cellMoney(cells, 2), output: cellMoney(cells, 3) });
       continue;
     }
     if (out[name]) continue; // first occurrence wins
@@ -91,7 +97,10 @@ export function parsePricingHtml(html: string): PriceTable {
   }
 
   for (const p of offPeakPending) {
-    if (out[p.name]) out[p.name].offPeakInput = p.input;
+    if (!out[p.name]) continue;
+    out[p.name].offPeakInput = p.input;
+    out[p.name].offPeakCached = p.cached;
+    out[p.name].offPeakOutput = p.output;
   }
   return out;
 }

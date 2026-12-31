@@ -66,6 +66,7 @@ import {
   type NormalizedAnswers,
   type WireAnswer,
 } from "./judge.ts";
+import { DEFAULT_OFFPEAK, effectivePriceFor, isOffPeak, type RolesFile } from "../router/roles.ts";
 
 // ---------------------------------------------------------------------------
 // Session state (reset on session_start)
@@ -169,18 +170,20 @@ function judgeBinding(): JudgeBinding | undefined {
   return undefined;
 }
 
-/** Catalog price + off-peak multiplier for ledger cost accounting (§1.4 caveat). */
+/**
+ * Effective judge input price + multiplier for ledger cost accounting (§1.4,
+ * §5.9). Per-model off-peak: only models with a published "(Off-Peak)" row
+ * (deepseek today) get an off-peak price - clef/clef-2 are flat, so the
+ * multiplier returned here is always 1 (fixed 2026-12-30: the blanket 0.5
+ * undercounted every non-deepseek model off-peak).
+ */
 function judgePrice(): { price: number; offPeakMultiplier: number } {
-  const roles = loadRoles() as
-    | { offPeak?: { multiplier?: number }; catalog?: Record<string, { input?: number }> }
-    | undefined;
+  const roles = loadRoles() as unknown as RolesFile | undefined;
   const binding = judgeBinding();
-  const price = roles?.catalog?.[`${binding?.provider}/${binding?.id}`]?.input ?? 0.24;
-  const now = new Date();
-  const h = now.getUTCHours();
-  const weekend = now.getUTCDay() === 0 || now.getUTCDay() === 6;
-  const onPeak = !weekend && h >= 12 && h < 18;
-  return { price, offPeakMultiplier: onPeak ? 1 : (roles?.offPeak?.multiplier ?? 0.5) };
+  const offPeak = isOffPeak(new Date(), roles?.offPeak ?? DEFAULT_OFFPEAK);
+  const key = binding ? `${binding.provider}/${binding.id}` : undefined;
+  const effective = key ? effectivePriceFor(roles?.catalog ?? {}, key, offPeak) : undefined;
+  return { price: effective?.input ?? 0.24, offPeakMultiplier: 1 };
 }
 
 // ---------------------------------------------------------------------------

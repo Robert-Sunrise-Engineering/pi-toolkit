@@ -7,12 +7,12 @@
  * survives session rotation. Redaction is mandatory before BOTH writes.
  *
  * The ledger is append-only; outcomes are separate entries joined by
- * decisionId/toolCallId. "Value" accounting applies the off-peak multiplier -
- * pi itself charges catalog (on-peak) price, so without this off-peak
- * comparisons (H6) would be wrong. NOTE (PLAN.md §5.9): `costUsd` here is
- * VALUE (list-price equivalent), not cash - an allowance plan is metered in
- * this unit; actual out-of-pocket cash is `purchased.balance_usd` from the
- * gateway (tracked separately in feedback/quota.ts).
+ * decisionId/toolCallId. "Value" accounting is list-price x tokens with the
+ * published off-peak row applied ONLY to models that have one (deepseek today -
+ * see router/roles.ts effectivePriceFor; every other model is flat off-peak).
+ * NOTE (PLAN.md §5.9): `costUsd` here is VALUE (list-price equivalent), not
+ * cash - an allowance plan is metered in this unit; actual out-of-pocket cash
+ * is `purchased.balance_usd` from the gateway (tracked in feedback/quota.ts).
  *
  * No pi imports: the sink is structural so tests and the suite harness can
  * drive it standalone.
@@ -222,7 +222,13 @@ export function offPeakMultiplier(now: Date, cfg: OffPeakConfig = DEFAULT_OFFPEA
   return isOffPeak(now, cfg) ? cfg.multiplier : 1;
 }
 
-/** Cost in USD for input tokens at catalog price, off-peak adjusted. */
+/**
+ * Cost in USD for input tokens at catalog price, off-peak adjusted.
+ * @deprecated Blanket off-peak multiplier - WRONG for flat-priced models (only
+ * models with a published "(Off-Peak)" row discount off-peak). Use
+ * effectivePriceFor/catalogValueUsd from router/roles.ts instead. Kept for
+ * compatibility with external callers; no in-repo caller remains.
+ */
 export function costUsd(tokens: number, pricePerM: number, now = new Date(), cfg = DEFAULT_OFFPEAK): number {
   return (tokens * pricePerM * offPeakMultiplier(now, cfg)) / 1_000_000;
 }

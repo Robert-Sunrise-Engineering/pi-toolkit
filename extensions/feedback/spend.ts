@@ -15,7 +15,9 @@
  *   S = m * (I_nc*P_in + C*P_cached + O*P_output) / 1e6
  *   => P_in(m) = (S*1e6/m - C*P_cached - O*P_output) / I_nc
  *
- * `m` is the on/off-peak multiplier (roles.json offPeak.multiplier = 0.5).
+ * `m` is the peak multiplier (roles.json offPeak.multiplier = 0.5) and applies
+ * ONLY to models with a published "(Off-Peak)" row (deepseek today, see
+ * router/roles.ts effectivePriceFor) - a flat-priced model always uses m = 1.
  * Because P_in decreases as m grows, the unknown peak-mix gives an INTERVAL
  * [P_in(1), P_in(mult)] instead of a point - we alarm only when that interval
  * is DISJOINT from the snapshot's plausible band [mult*P_snap, P_snap], so an
@@ -80,6 +82,10 @@ export interface SnapshotPrices {
   input?: number;
   cached?: number;
   output?: number;
+  /** Present only for models with a published "(Off-Peak)" row. */
+  offPeakInput?: number;
+  offPeakCached?: number;
+  offPeakOutput?: number;
 }
 
 // --- transport ---------------------------------------------------------------
@@ -253,7 +259,11 @@ export function compareSpend(
 
   const bandLo = precise ? snapshotInput * (1 - tol) : snapshotInput * mult * (1 - tol);
   const bandHi = snapshotInput * (1 + tol);
-  const where = precise ? "on-peak hours (m=1 known)" : `peak mix m in [${mult}, 1]`;
+  const where = precise
+    ? "on-peak hours (m=1 known)"
+    : mult >= 1
+      ? "flat price (no off-peak row)"
+      : `peak mix m in [${mult}, 1]`;
 
   if (derived.hi < bandLo) {
     return {
@@ -371,19 +381,24 @@ export function computeSpendDrift(
   for (const b of usage30?.buckets ?? []) for (const g of b.groups ?? []) consider(g.model);
 
   for (const [modelId, { key, prices }] of candidates) {
+    // Only a model with a published off-peak row can bill below list off-peak;
+    // flat-priced models always use m = 1 (2026-12-30: the blanket multiplier
+    // wrongly widened every flat model's band and could mask real drift).
+    const hasOffPeak = prices.offPeakInput !== undefined || prices.offPeakOutput !== undefined;
+    const mult = hasOffPeak ? offPeak.multiplier : 1;
     // 1. Precise path: full on-peak hours in the 24h range -> m == 1 known.
     if (usage24?.granularity === "hour") {
       const onPeak = metricsForModel(onPeakBuckets(usage24.buckets, offPeak), modelId);
       const derived = deriveInputPrice(onPeak, prices, 1);
       if (derived && derived.nonCached >= minTokens && typeof prices.input === "number") {
-        const v = compareSpend(derived, prices.input, { tol, mult: offPeak.multiplier, precise: true });
+        const v = compareSpend(derived, prices.input, { tol, mult, precise: true });
         rows.push({ model: key, status: v.status, path: "on-peak 24h", detail: v.detail });
         continue;
       }
     }
     // 2. Band path: 30d totals (or 24h totals) with unknown peak mix.
     const total = groupForModel(usage30?.totals ?? usage24?.totals ?? {}, modelId);
-    const derived = deriveInputPrice(total ?? {}, prices, offPeak.multiplier);
+    const derived = deriveInputPrice(total ?? {}, prices, mult);
     if (!derived || derived.nonCached < minTokens) {
       rows.push({
         model: key,
@@ -392,7 +407,7 @@ export function computeSpendDrift(
       });
       continue;
     }
-    const v = compareSpend(derived, prices.input as number, { tol, mult: offPeak.multiplier });
+    const v = compareSpend(derived, prices.input as number, { tol, mult });
     rows.push({ model: key, status: v.status, path: usage30 ? "band 30d" : "band 24h", detail: v.detail });
   }
 

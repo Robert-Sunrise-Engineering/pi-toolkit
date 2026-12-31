@@ -48,6 +48,16 @@ export interface CatalogSnapshot {
   cached?: number;
   output?: number;
   /**
+   * Published off-peak prices - the "(Off-Peak)" row on ollama.com/pricing.
+   * PRESENT ONLY for models whose price is peak-dependent (deepseek-v4.1-flash,
+   * deepseek-v4-pro as of 2026-12-30); a model without these fields is FLAT -
+   * its price does not change off-peak and it must never be discounted. See
+   * effectivePriceFor().
+   */
+  offPeakInput?: number;
+  offPeakCached?: number;
+  offPeakOutput?: number;
+  /**
    * The pinned tag the live catalog currently serves for this id when the
    * role ref itself is unpinned ("deepseek-v4-pro" -> "deepseek-v4-pro:0813",
    * "clef-2:cloud" -> "clef-2:35b-a3b"). Drift reports PINNED until this is
@@ -166,6 +176,69 @@ export function catalogPriceFor(
     if (v.resolvedId && normalizeModelKey(v.resolvedId) === n) return v;
   }
   return undefined;
+}
+
+export interface EffectivePrice {
+  input: number;
+  cached: number;
+  output: number;
+  /** True when the off-peak row was actually applied to this model. */
+  offPeakApplied: boolean;
+}
+
+/**
+ * The price actually in effect for a model at a point in time (PLAN.md §1.4,
+ * §5.9). ONLY models whose published table row has an "(Off-Peak)" variant get
+ * off-peak prices (deepseek-v4.1-flash / deepseek-v4-pro at time of writing);
+ * every other model is flat and keeps its list price off-peak.
+ *
+ * Fixed 2026-12-30: the old value math applied roles.offPeak.multiplier (0.5)
+ * to EVERY model, which undercounted non-deepseek models 2x off-peak and
+ * inverted H3's off-peak reading (deepseek looked 45% dearer when it is in
+ * fact ~27% cheaper off-peak; it is only dearer ON-PEAK). Never multiply a
+ * non-off-peak model by the multiplier again.
+ */
+export function effectivePriceFor(
+  catalog: NonNullable<RolesFile["catalog"]>,
+  modelId: string,
+  offPeak: boolean,
+): EffectivePrice | undefined {
+  const p = catalogPriceFor(catalog, modelId);
+  if (!p) return undefined;
+  const hasOffPeak = p.offPeakInput !== undefined || p.offPeakCached !== undefined || p.offPeakOutput !== undefined;
+  const use = offPeak && hasOffPeak;
+  return {
+    input: (use ? p.offPeakInput : undefined) ?? p.input ?? 0,
+    cached: (use ? p.offPeakCached : undefined) ?? p.cached ?? 0,
+    output: (use ? p.offPeakOutput : undefined) ?? p.output ?? 0,
+    offPeakApplied: use,
+  };
+}
+
+export interface TokenUsage {
+  input?: number;
+  output?: number;
+  cacheRead?: number;
+}
+
+/**
+ * VALUE (list-price USD) of one call's token usage at the price in effect for
+ * this model at this time (see effectivePriceFor). Undefined when the model has
+ * no catalog price. Shared by the suite and the feedback value accumulator so
+ * the two can never disagree again.
+ */
+export function catalogValueUsd(
+  catalog: NonNullable<RolesFile["catalog"]>,
+  modelId: string,
+  usage: TokenUsage | null | undefined,
+  offPeak: boolean,
+): number | undefined {
+  const price = effectivePriceFor(catalog, modelId, offPeak);
+  if (!price) return undefined;
+  const input = usage?.input ?? 0;
+  const output = usage?.output ?? 0;
+  const cached = usage?.cacheRead ?? 0;
+  return (input * price.input + output * price.output + cached * price.cached) / 1_000_000;
 }
 
 /** Candidate model refs for a role at a point in time, in priority order. */

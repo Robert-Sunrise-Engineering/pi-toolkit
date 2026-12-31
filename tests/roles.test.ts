@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 
 import {
   catalogPriceFor,
+  catalogValueUsd,
+  effectivePriceFor,
   idSchemes,
   isOffPeak,
   loadRoles,
@@ -43,6 +45,62 @@ describe("model refs and id schemes", () => {
     assert.equal(catalogPriceFor(catalog, "deepseek-v4-pro:0813")?.input, 1.32);
     // A different size never matches through a tagged base.
     assert.equal(catalogPriceFor(catalog, "gpt-oss:20b"), undefined);
+  });
+});
+
+describe("per-model off-peak pricing (2026-12-30 fix)", () => {
+  // Only models with a published "(Off-Peak)" row discount off-peak (deepseek
+  // today). Flat-priced models MUST keep their list price - the old blanket
+  // multiplier halved them and inverted H3's off-peak reading.
+  const catalog = {
+    "ollama/deepseek-v4.1-flash:1214:cloud": {
+      input: 0.3,
+      cached: 0.006,
+      output: 1.2,
+      offPeakInput: 0.15,
+      offPeakCached: 0.003,
+      offPeakOutput: 0.6,
+    },
+    "ollama/mimo-v2.6-flash:cloud": { input: 0.14, cached: 0.0028, output: 0.28 },
+    "ollama/beam:cloud": { input: 0.125, cached: 0.015, output: 0.4, offPeakInput: 0.1 },
+  };
+
+  it("applies the published off-peak row only when offPeak is true", () => {
+    const peak = effectivePriceFor(catalog, "deepseek-v4.1-flash:1214:cloud", false)!;
+    assert.deepEqual(peak, { input: 0.3, cached: 0.006, output: 1.2, offPeakApplied: false });
+    const off = effectivePriceFor(catalog, "deepseek-v4.1-flash:1214:cloud", true)!;
+    assert.deepEqual(off, { input: 0.15, cached: 0.003, output: 0.6, offPeakApplied: true });
+  });
+
+  it("never discounts a flat-priced model off-peak (regression pin for the H3 bug)", () => {
+    assert.deepEqual(effectivePriceFor(catalog, "mimo-v2.6-flash:cloud", true), {
+      input: 0.14,
+      cached: 0.0028,
+      output: 0.28,
+      offPeakApplied: false,
+    });
+  });
+
+  it("partial off-peak rows override only the fields they carry", () => {
+    const eff = effectivePriceFor(catalog, "beam:cloud", true)!;
+    assert.equal(eff.input, 0.1); // off-peak override
+    assert.equal(eff.output, 0.4); // no offPeakOutput -> list price
+    assert.equal(eff.offPeakApplied, true);
+  });
+
+  it("catalogValueUsd charges flat models at list off-peak and deepseek at its off-peak row", () => {
+    const usage = { input: 1_000_000, output: 100_000, cacheRead: 500_000 };
+    // deepseek off-peak: 1M*0.15 + 0.1M*0.6 + 0.5M*0.003 = 0.15 + 0.06 + 0.0015
+    assert.ok(Math.abs((catalogValueUsd(catalog, "deepseek-v4.1-flash:1214:cloud", usage, true) ?? 0) - 0.2115) < 1e-9);
+    // mimo is flat: same value on and off peak (was halved by the old multiplier)
+    const peak = catalogValueUsd(catalog, "mimo-v2.6-flash:cloud", usage, false)!;
+    const off = catalogValueUsd(catalog, "mimo-v2.6-flash:cloud", usage, true)!;
+    assert.ok(Math.abs(peak - (0.14 + 0.028 + 0.0014)) < 1e-9, `peak=${peak}`);
+    assert.equal(off, peak);
+  });
+
+  it("no catalog price -> undefined, never a silent 0", () => {
+    assert.equal(catalogValueUsd(catalog, "some-new-model", { input: 1000 }, true), undefined);
   });
 });
 

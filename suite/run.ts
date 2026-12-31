@@ -64,13 +64,15 @@ import { trackQuota } from "../extensions/feedback/quota.ts";
 
 /**
  * What our USD numbers mean (PLAN.md §5.9): VALUE, not cash. Everything here
- * is catalog price x tokens x off-peak multiplier - a list-price equivalent
- * that stays comparable across models and time. Your plan bills an ALLOWANCE
- * (quota), so out-of-pocket cash is tracked separately via purchased credits.
+ * is catalog price x tokens, with the published off-peak row applied ONLY to
+ * models that have one (deepseek today - see effectivePriceFor) - a list-price
+ * equivalent that stays comparable across models and time. Your plan bills an
+ * ALLOWANCE (quota), so out-of-pocket cash is tracked separately via purchased
+ * credits.
  */
 const VALUE_BASIS =
-  "value = list-price equivalent (roles.json catalog x tokens x off-peak); NOT cash - the allowance plan is metered in this";
-import { loadRoles, isOffPeak, DEFAULT_OFFPEAK, catalogPriceFor } from "../extensions/router/roles.ts";
+  "value = list-price equivalent (roles.json catalog x tokens x per-model off-peak); NOT cash - the allowance plan is metered in this";
+import { loadRoles, isOffPeak, DEFAULT_OFFPEAK, catalogValueUsd } from "../extensions/router/roles.ts";
 import { readLedger } from "../extensions/policy/ledger.ts";
 import { classifyHttp } from "./systemone-client.ts";
 import { applyScoring, headSha, inspectRepo, resetPinned, type Scoring } from "./scoring.ts";
@@ -614,22 +616,20 @@ function runTasks(): Promise<void> {
       }
 
       // Cost (§8.3): pi's provider reports cost 0 for every Ollama model, so
-      // USD comes from the roles.json catalog snapshot x the off-peak
-      // multiplier - the same accounting the ledger uses (H1/H2/H6 are USD
-      // comparisons and would be unmeasurable otherwise).
+      // USD comes from the roles.json catalog snapshot x tokens, with the
+      // off-peak row applied ONLY to models that publish one (deepseek today -
+      // effectivePriceFor). Fixed 2026-12-30: the blanket off-peak multiplier
+      // wrongly halved every flat-priced model off-peak.
       const rolesNow = loadRoles();
       const now = new Date();
       const offPeak = isOffPeak(now, rolesNow.offPeak ?? DEFAULT_OFFPEAK);
-      const multiplier = offPeak ? rolesNow.offPeak?.multiplier ?? DEFAULT_OFFPEAK.multiplier : 1;
       let catalogUsd = 0;
       let pricedModels = 0;
       for (const [modelId, u] of perModel) {
-        const price = catalogPriceFor(rolesNow.catalog ?? {}, modelId);
-        if (!price) continue;
+        const usd = catalogValueUsd(rolesNow.catalog ?? {}, modelId, u, offPeak);
+        if (usd === undefined) continue;
         pricedModels++;
-        catalogUsd +=
-          ((u.input * (price.input ?? 0) + u.output * (price.output ?? 0) + u.cacheRead * (price.cached ?? 0)) * multiplier) /
-          1_000_000;
+        catalogUsd += usd;
       }
       const valueUsd = pricedModels > 0 ? catalogUsd : costHint;
       const valueSource =
