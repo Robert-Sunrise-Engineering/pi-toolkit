@@ -142,20 +142,22 @@ describe("the shipped roles.json", () => {
   it("loads with driver/scout/planner/reviewer/executor/judge and a judge fallback", () => {
     const roles = loadRoles();
     assert.ok(roles.roles?.driver?.model?.startsWith("ollama/"));
-    assert.ok(roles.roles?.scout?.model);
+    assert.equal(roles.roles?.scout?.model, "ollama/mimo-v2.6-flash:cloud", "scout dropped beam (AA index 15, H2: 19x slower)");
     const planner = roles.roles?.planner;
-    assert.ok(planner?.offPeakModel, "planner needs an off-peak binding");
-    assert.notEqual(planner?.offPeakModel, planner?.model, "on-peak (base) and off-peak planner must differ");
-    // On-peak resolves through the base binding when onPeakModel is omitted
-    // (model == onPeakModel would be pure duplication; roleCandidates dedups anyway).
+    assert.equal(planner?.model, "ollama/deepseek-v4.1-flash:1214:cloud", "planner = deepseek-v4.1-flash (2026-12-30 decision)");
+    assert.equal(planner?.offPeakModel, undefined, "deepseek is the model at both peak and off-peak; price resolver applies the off-peak row");
     const onPeak = roleCandidates(planner!, new Date("2026-02-04T13:00:00Z"));
     assert.equal(onPeak[0], planner?.model, "on-peak planner resolves through the base binding");
-    assert.ok(onPeak.includes("ollama/mistral-large-4:cloud"), "mistral stays as the emergency fallback");
+    assert.deepEqual(planner?.fallbacks, ["ollama/mimo-v2.6-pro:cloud", "ollama/hy4:cloud"], "fallback ladder = mimo-pro then hy4");
+    assert.equal(roles.roles?.reviewer?.model, "ollama/deepseek-v4.1-flash:1214:cloud");
+    assert.deepEqual(roles.roles?.reviewer?.fallbacks, ["ollama/mimo-v2.6-pro:cloud"]);
     assert.equal(roles.roles?.executor?.model, "ollama/mimo-v2.6-flash:cloud", "executor = planned subagent default (M7)");
     assert.equal(roles.roles?.judge?.provider, "ollama-decisions");
     assert.equal(roles.roles?.judge?.id, "clef-2:cloud");
     assert.equal(roles.roles?.judge?.fallbacks?.[0]?.id, "clef:cloud");
     assert.ok(roles.offPeak, "off-peak block required for H6 accounting");
+    const hy4 = roles.catalog?.["ollama/hy4:cloud"];
+    assert.ok(hy4 && hy4.contextWindow === 1048576 && hy4.input === 0.834 && hy4.output === 2.501, "hy4 catalog snapshot for drift");
     assert.ok(roles.catalog && Object.keys(roles.catalog).length >= 8, "catalog snapshot for drift detection");
   });
 });

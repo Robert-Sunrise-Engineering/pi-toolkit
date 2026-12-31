@@ -9,17 +9,16 @@
   },
   "roles": {
     "driver": { "model": "ollama/mimo-v2.6-flash:cloud", "thinking": "medium", "offPeakModel": "ollama/deepseek-v4.1-flash:1214:cloud" },
-    "scout": { "model": "ollama/beam:cloud", "thinking": "off" },
+    "scout": { "model": "ollama/mimo-v2.6-flash:cloud", "thinking": "off" },
     "planner": {
-      "model": "ollama/mimo-v2.6-pro:cloud",
+      "model": "ollama/deepseek-v4.1-flash:1214:cloud",
       "thinking": "high",
-      "offPeakModel": "ollama/deepseek-v4.1-flash:1214:cloud",
-      "fallbacks": ["ollama/mistral-large-4:cloud"]
+      "fallbacks": ["ollama/mimo-v2.6-pro:cloud", "ollama/hy4:cloud"]
     },
     "reviewer": {
-      "model": "ollama/mimo-v2.6-pro:cloud",
+      "model": "ollama/deepseek-v4.1-flash:1214:cloud",
       "thinking": "high",
-      "offPeakModel": "ollama/deepseek-v4.1-flash:1214:cloud"
+      "fallbacks": ["ollama/mimo-v2.6-pro:cloud"]
     },
     "executor": { "model": "ollama/mimo-v2.6-flash:cloud", "thinking": "medium" },
     "judge": {
@@ -37,6 +36,7 @@
     "ollama/deepseek-v4.1-flash:1214:cloud": { "contextWindow": 1048576, "input": 0.3, "cached": 0.006, "output": 1.2, "offPeakInput": 0.15, "offPeakCached": 0.003, "offPeakOutput": 0.6 },
     "ollama/deepseek-v4-pro:cloud": { "contextWindow": 1048576, "input": 1.32, "cached": 0.044, "output": 3.96, "offPeakInput": 0.66, "offPeakCached": 0.022, "offPeakOutput": 1.98, "resolvedId": "deepseek-v4-pro:0813" },
     "ollama/mistral-large-4:cloud": { "contextWindow": 1048576, "input": 0.7, "cached": 0.07, "output": 2.1 },
+    "ollama/hy4:cloud": { "contextWindow": 1048576, "input": 0.834, "cached": 0.042, "output": 2.501 },
     "ollama/gpt-oss:120b-cloud": { "contextWindow": 131072, "input": 0.15, "cached": 0.014, "output": 0.6 },
     "ollama-decisions/clef-2:cloud": { "contextWindow": 65536, "input": 0.24, "output": 0, "resolvedId": "clef-2:35b-a3b" },
     "ollama-decisions/clef:cloud": { "contextWindow": 65536, "input": 0.24, "output": 0, "resolvedId": "clef:27b" }
